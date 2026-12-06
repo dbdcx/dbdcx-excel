@@ -1,7 +1,7 @@
 //! The table function `read_xlsx(url, sheet, range, header)`: reads a worksheet of an Excel file over HTTP.
 //!
 //! Planning downloads the file and reads the sheet once, for the names and the types of the columns. Execution downloads
-//! it again and emits the rows while it parses them. README.md has the arguments and the types.
+//! it again and emits the rows while it parses them. docs/xlsx.md has the arguments and the types.
 
 #![forbid(unsafe_code)]
 
