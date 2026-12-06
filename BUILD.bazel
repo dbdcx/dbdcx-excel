@@ -1,0 +1,88 @@
+load("@dbdcx//bazel:defs.bzl", "clippy_test", "dbdcx_browser_test", "dbdcx_rust", "rustfmt_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+exports_files([
+    "Cargo.lock",
+    "rustfmt.toml",
+])
+
+DEPS = [
+    "@crates//:calamine",
+    "@crates//:serde",
+    "@crates//:serde_json",
+    "@crates//:zip",
+]
+
+# The extension: xlsx.wasm
+dbdcx_rust(
+    name = "xlsx",
+    srcs = glob(["src/**/*.rs"]),
+    # Files stay in memory, with their texts. Hosts can give less
+    max_memory_bytes = 512 * 1024 * 1024,
+    deps = DEPS,
+)
+
+# The extension on the native test host of the SDK
+rust_test(
+    name = "read_test",
+    srcs = [
+        "tests/read.rs",
+        "tests/workbooks.rs",
+    ],
+    crate_root = "tests/read.rs",
+    data = [":xlsx"],
+    env = {"XLSX_WASM": "$(rootpath :xlsx)"},
+    deps = [
+        "@crates//:rust_xlsxwriter",
+        "@crates//:zip",
+        "@dbdcx//packages/dbdcx-rust:dbdcx",
+        "@dbdcx//packages/dbdcx-test-core:dbdcx_test_core",
+        "@dbdcx//packages/dbdcx-test-native:dbdcx_test_native",
+    ],
+)
+
+# Serves files to the browser tests
+rust_binary(
+    name = "server",
+    testonly = True,
+    srcs = [
+        "tests/server.rs",
+        "tests/workbooks.rs",
+    ],
+    crate_root = "tests/server.rs",
+    deps = ["@crates//:rust_xlsxwriter"],
+)
+
+# The extension in browsers: browser_test_chromium, browser_test_firefox and browser_test_webkit
+dbdcx_browser_test(
+    name = "browser_test",
+    srcs = ["tests/browser.mjs"],
+    extension = ":xlsx",
+    server = ":server",
+)
+
+# Not the default `**`, which follows the bazel-* links at the root
+rustfmt_test(srcs = glob([
+    "src/**/*.rs",
+    "tests/**/*.rs",
+]))
+
+# The sources as a native library, only for the unit tests and clippy
+rust_library(
+    name = "xlsx_native",
+    testonly = True,
+    srcs = glob(["src/**/*.rs"]),
+    deps = DEPS + ["@dbdcx//packages/dbdcx-rust:dbdcx"],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":xlsx_native",
+)
+
+clippy_test(deps = [
+    ":read_test",
+    ":server",
+    ":unit_test",
+    ":xlsx_native",
+])
