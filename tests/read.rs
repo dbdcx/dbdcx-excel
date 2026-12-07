@@ -18,7 +18,7 @@ use dbdcx::arrow_schema::DataType;
 use dbdcx_test_core::coroutine::{Options, Run};
 use dbdcx_test_core::functions::table_metadata;
 use dbdcx_test_core::{HttpRequest, HttpResponse, Result, Transport};
-use dbdcx_test_native::Worker;
+use dbdcx_test_native::Runtime;
 use dbdcx_test_native::pool::Pool;
 use rust_xlsxwriter::{Format, Workbook, Worksheet};
 use zip::ZipWriter;
@@ -51,11 +51,11 @@ impl Server {
     /// Calls `read_xlsx(URL, arguments...)`.
     fn run(&self, arguments: &[&str]) -> Result<Run> {
         let path = std::env::var_os("XLSX_WASM").expect("XLSX_WASM is set by bazel test");
-        let worker = Worker::load(&std::fs::read(path).unwrap()).unwrap();
-        let pool = Pool::new(&worker, 2).unwrap();
+        let runtime = Runtime::load(&std::fs::read(path).unwrap()).unwrap();
+        let pool = Pool::new(&runtime, 2).unwrap();
         let metadata = table_metadata("read_xlsx", &[&[URL], arguments].concat(), &[], &[])?;
         let run = pool.run(self, &metadata, &Options::default())?;
-        assert_eq!(worker.http().lock().unwrap().live(), 0, "every request was dropped");
+        assert_eq!(runtime.http().lock().unwrap().live(), 0, "every request was dropped");
         pool.release().unwrap();
         Ok(run)
     }

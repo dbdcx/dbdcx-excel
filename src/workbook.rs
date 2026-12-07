@@ -6,7 +6,7 @@ use std::io::Cursor;
 use calamine::{Reader, SheetType, Xlsx, XlsxCellReader, XlsxError};
 use dbdcx::Error;
 use dbdcx::functions::HostContext;
-use dbdcx::worker::http::Request;
+use dbdcx::runtime::http::Request;
 use zip::ZipArchive;
 
 use crate::range::Range;
@@ -49,7 +49,7 @@ fn too_large() -> Error {
 }
 
 /// Fails if the texts of a file would not fit into memory. How much there is depends on the host and on other queries, and
-/// an allocation that fails while calamine loads the texts ends the worker. The archive reads no more than `xml_bytes`.
+/// an allocation that fails while calamine loads the texts ends the runtime. The archive reads no more than `xml_bytes`.
 fn check_memory(xml_bytes: u64) -> Result<(), Error> {
     // Short texts need the most: each has an allocation and an entry in a list, which is copied when it grows
     let bytes = (xml_bytes.saturating_mul(5) / 2).saturating_add(WORKING_MEMORY);
