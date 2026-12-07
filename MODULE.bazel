@@ -7,7 +7,7 @@ module(
 bazel_dep(name = "dbdcx", version = "0.1.0")
 git_override(
     module_name = "dbdcx",
-    commit = "8b6677783701889f103d6e6a0e5f67d5d1f5fa7f",
+    commit = "30db5c35386217433da6fb85330da931717e242a",
     remote = "https://github.com/dbdcx/dbdc-extension-sdk.git",
 )
 
@@ -52,7 +52,7 @@ register_toolchains("@rust_toolchains//:all")
 # re-exports, so their batches have the types of its API. After editing a spec: CARGO_BAZEL_REPIN=1 bazel build //...
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 
-# Reads the files. It brings zip, which the extension also uses itself, to check sizes before it loads them
+# Reads the files. It brings zip, which the extension also uses itself, to load only parts of a file
 crate.spec(
     package = "calamine",
     version = "0.39",

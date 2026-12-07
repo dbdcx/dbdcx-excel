@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::LazyLock;
 use std::thread;
 
-/// Writing it takes some seconds, and a query downloads it twice
+/// Writing it takes some seconds
 static TEXTS: LazyLock<Vec<u8>> = LazyLock::new(workbooks::texts);
 
 fn serve(mut connection: TcpStream) -> std::io::Result<()> {

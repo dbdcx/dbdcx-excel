@@ -1,8 +1,12 @@
-// `read_xlsx` in a browser: the extension runs on the browser test host of the SDK, each instance in a Web Worker, and
-// its requests are sent with fetch. The files are those of the native tests (tests/workbooks.rs).
+// `read_xlsx` in a browser: the extension runs on the browser test host of the SDK, each instance in a Web Worker. The test
+// loads the files, which are those of the native tests (tests/workbooks.rs), and passes them as external sources.
 
 export default ({ run, server, assert, assertEqual }) => {
-    const read = (file, ...args) => run({ name: 'read_xlsx', arguments: [`${server}/${file}`, ...args] });
+    const load = async path => {
+        const response = await fetch(`${server}/${path}`);
+        return { path, content: new Uint8Array(await response.arrayBuffer()) };
+    };
+    const read = async (file, ...args) => run({ name: 'read_xlsx', arguments: [[await load(file)], ...args] });
 
     describe('read_xlsx', () => {
         it('reads the first sheet', async () => {
@@ -10,7 +14,7 @@ export default ({ run, server, assert, assertEqual }) => {
             assertEqual(result.columns, ['id', 'customer', 'price'], 'the columns are known when the query is planned');
             const rows = result.rows.map(([id, customer, price]) => [Number(id), customer, price]);
             assertEqual(rows, [[1, 'Zoë', '9.99'], [2, 'Ann & Bob', '0.5'], [3, 'Eve', null]], 'the rows');
-            assertEqual(result.liveRequests, 0, 'the extension dropped every request');
+            assertEqual(result.liveExternalSources, 0, 'the extension dropped every reader');
         });
 
         it('reads a range of a sheet', async () => {
@@ -44,7 +48,13 @@ export default ({ run, server, assert, assertEqual }) => {
             assert(rows.length === 1000 && rows.every(([text]) => text.length === 32_000), `${rows.length} rows`);
         });
 
-        // Not the status 404: the browser logs it, and the driver fails on errors in the log
+        it('reads several files, also without random access', async () => {
+            const file = await load('orders.xlsx');
+            const files = [file, { ...file, path: 'stream.xlsx', sequential: true }];
+            const { rows } = await run({ name: 'read_xlsx', arguments: [files] });
+            assertEqual(rows.map(([id]) => Number(id)), [1, 2, 3, 1, 2, 3], 'the rows of both');
+        });
+
         it('reports errors', async () => {
             const error = await read('orders.xlsx', 'Missing').then(
                 () => 'no error',

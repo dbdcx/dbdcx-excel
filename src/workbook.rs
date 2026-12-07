@@ -1,24 +1,31 @@
-//! An Excel file in memory, and the rows of its sheets while they are decompressed and parsed.
-
-use std::hint::black_box;
-use std::io::Cursor;
+//! An Excel file, and the rows of its sheets while they are decompressed and parsed.
 
 use calamine::{Reader, SheetType, Xlsx, XlsxCellReader, XlsxError};
 use dbdcx::Error;
 use dbdcx::functions::HostContext;
-use dbdcx::runtime::http::Request;
-use zip::ZipArchive;
+use dbdcx::runtime::external_sources::ExternalSource;
 
+use crate::file::{File, Loader};
+use crate::memory;
 use crate::range::Range;
 use crate::value::{NumberFormat, Value};
 
 const SHARED_STRINGS: &str = "sharedstrings.xml";
-/// For everything besides the file and its texts, like batches.
-const WORKING_MEMORY: u64 = 8 * 1024 * 1024;
+/// The ends of the names of what every workbook is opened with, in lower case. Anything else is loaded when it is read,
+/// and calamine then begins again.
+const WORKBOOK: [&str; 6] = [
+    SHARED_STRINGS,
+    "styles.xml",
+    "theme1.xml",
+    "workbook.xml",
+    "workbook.xml.rels",
+    "_rels/.rels",
+];
 
-type File = Cursor<Vec<u8>>;
-
-pub struct Workbook(Xlsx<File>);
+pub struct Workbook {
+    xlsx: Xlsx<File>,
+    loader: Loader,
+}
 
 /// The cells of a row that have a value.
 pub struct Cells<'a> {
@@ -44,65 +51,35 @@ fn invalid(error: XlsxError) -> Error {
     Error::new(format!("cannot read the Excel file: {error}"))
 }
 
-fn too_large() -> Error {
-    Error::new("the file is too large for the memory of the extension")
-}
-
-/// Fails if the texts of a file would not fit into memory. How much there is depends on the host and on other queries, and
-/// an allocation that fails while calamine loads the texts ends the runtime. The archive reads no more than `xml_bytes`.
-fn check_memory(xml_bytes: u64) -> Result<(), Error> {
-    // Short texts need the most: each has an allocation and an entry in a list, which is copied when it grows
-    let bytes = (xml_bytes.saturating_mul(5) / 2).saturating_add(WORKING_MEMORY);
-    let mut memory = Vec::<u8>::new();
-    usize::try_from(bytes)
-        .ok()
-        .and_then(|bytes| memory.try_reserve_exact(bytes).ok())
-        .ok_or_else(too_large)?;
-    // Else the compiler may remove the allocation
-    black_box(memory);
-    Ok(())
-}
-
 impl Workbook {
-    pub async fn download(url: &str, cx: &HostContext) -> Result<Self, Error> {
-        let mut response = cx.http_stream(Request::get(url)).await?;
-        if response.status != 200 {
-            // Without the URL, which can be signed
-            let status = response.status;
-            return Err(Error::new(format!("downloading the file failed with HTTP {status}")));
-        }
-        let mut file = vec![];
-        while let Some(piece) = response.next().await? {
-            file.try_reserve(piece.len()).map_err(|_| too_large())?;
-            file.extend_from_slice(&piece);
-        }
-        file.shrink_to_fit();
-        Self::open(file)
-    }
-
-    fn open(file: Vec<u8>) -> Result<Self, Error> {
-        let mut file = Cursor::new(file);
-        // Opening the file loads its texts. Other errors of the archive are those of calamine, e.g. for encrypted files
-        if let Ok(mut archive) = ZipArchive::new(&mut file) {
-            let mut texts = 0;
-            for entry in 0..archive.len() {
-                if let Ok(entry) = archive.by_index_raw(entry)
-                    && entry
-                        .name()
-                        .is_ok_and(|name| name.to_ascii_lowercase().ends_with(SHARED_STRINGS))
-                {
+    pub async fn open(source: &ExternalSource, cx: &HostContext) -> Result<Self, Error> {
+        let mut loader = Loader::open(source, cx).await?;
+        // Errors of the archive are those of calamine, e.g. for encrypted files
+        if let Some(archive) = loader.directory().await? {
+            let entries = (0..archive.len()).filter_map(|entry| archive.by_index_data(entry).ok());
+            let (mut texts, mut offsets) = (0, vec![]);
+            for entry in entries {
+                let name = entry.name().map(|name| name.to_ascii_lowercase()).unwrap_or_default();
+                if name.ends_with(SHARED_STRINGS) {
                     texts = entry.size().max(texts);
                 }
+                if WORKBOOK.iter().any(|end| name.ends_with(end)) {
+                    offsets.push(entry.header_start());
+                }
             }
-            check_memory(texts)?;
+            loader.entries(offsets.into_iter()).await?;
+            // Opening the workbook loads its texts
+            memory::check(texts)?;
         }
-        file.set_position(0);
-        Xlsx::new(file).map(Self).map_err(invalid)
+        let xlsx = loader.read(Xlsx::new).await?.map_err(invalid)?;
+        // The sheet is another part of the file
+        loader.free();
+        Ok(Self { xlsx, loader })
     }
 
     /// The name of a worksheet: the one with this name, which like in Excel can differ in case, or the first one.
     pub fn sheet(&self, name: Option<&str>) -> Result<String, Error> {
-        let sheets = self.0.sheets_metadata().iter();
+        let sheets = self.xlsx.sheets_metadata().iter();
         let mut sheets = sheets
             .filter(|sheet| sheet.typ == SheetType::WorkSheet)
             .map(|sheet| &sheet.name);
@@ -119,9 +96,17 @@ impl Workbook {
         })
     }
 
-    pub fn rows(&mut self, sheet: &str, range: Range) -> Result<Rows<'_>, Error> {
-        let is_1904 = self.0.has_1904_epoch();
-        let reader = self.0.worksheet_cells_reader(sheet).map_err(invalid)?;
+    /// Loads a sheet, whose rows are then read from memory.
+    pub async fn rows(&mut self, sheet: &str, range: Range) -> Result<Rows<'_>, Error> {
+        let is_1904 = self.xlsx.has_1904_epoch();
+        // Opening the sheet misses it, and then all of it is loaded. Other errors occur again below
+        loop {
+            let _ = self.xlsx.worksheet_cells_reader(sheet);
+            if !self.loader.load_missing().await? {
+                break;
+            }
+        }
+        let reader = self.xlsx.worksheet_cells_reader(sheet).map_err(invalid)?;
         let format = |style: &calamine::Style| {
             let format = style.number_format.as_ref();
             NumberFormat::new(format.map_or("", |format| &format.format_code))

@@ -17,7 +17,7 @@ DEPS = [
 dbdcx_rust(
     name = "xlsx",
     srcs = glob(["src/**/*.rs"]),
-    # Files stay in memory, with their texts. Hosts can give less
+    # The texts and the sheet of a file stay in memory. Hosts can give less
     max_memory_bytes = 512 * 1024 * 1024,
     deps = DEPS,
 )

@@ -108,7 +108,7 @@ fn header_texts(cells: &Cells) -> Vec<(u32, String)> {
     values.map(|(column, value)| (*column, value.to_string())).collect()
 }
 
-/// Finds the columns of a sheet. It sees every row, so no value of the file can contradict the types.
+/// Finds the columns of the sheets. It sees every row, so no value of the files can contradict the types.
 pub struct Inference {
     range: Range,
     /// The texts of the first row, if it is the header
@@ -143,6 +143,20 @@ impl Inference {
         inference
     }
 
+    /// Adds the first row of another file, which must have the same header.
+    pub fn add_file(&mut self, first_row: &Cells) -> Result<(), Error> {
+        match &self.header {
+            Some(header) if *header != header_texts(first_row) => {
+                Err(Error::new("the file has other column names than the first one"))
+            }
+            Some(_) => Ok(()),
+            None => {
+                self.add(first_row);
+                Ok(())
+            }
+        }
+    }
+
     fn extend(&mut self, column: u32) {
         self.first = self.first.min(column);
         if self.types.len() <= column as usize {
@@ -164,7 +178,7 @@ impl Inference {
 
     /// The columns of the range; where it is open, up to the first and the last one with a value. Columns without values
     /// are Varchar.
-    pub fn finish(self, sheet: String) -> Plan {
+    pub fn finish(self, sheet: Option<String>) -> Plan {
         let first = self.range.columns.0.unwrap_or(self.first);
         let end = self.range.columns.1.map_or(self.types.len() as u32, |last| last + 1);
         let names = names(

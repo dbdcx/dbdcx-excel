@@ -1,31 +1,37 @@
-//! The table function `read_xlsx(url, sheet, range, header)`: reads a worksheet of an Excel file over HTTP.
+//! The table function `read_xlsx(source, sheet, range, header)`: reads a worksheet of Excel files. The first argument is an
+//! external source, so the host finds the files and reads them.
 //!
-//! Planning downloads the file and reads the sheet once, for the names and the types of the columns. Execution downloads
-//! it again and emits the rows while it parses them. docs/xlsx.md has the arguments and the types.
+//! Planning reads the sheet once, for the names and the types of the columns. Execution reads it again and emits the rows
+//! while it parses them. docs/xlsx.md has the arguments and the types.
 
 #![forbid(unsafe_code)]
 
 mod columns;
+mod file;
+mod memory;
 mod range;
 mod value;
 mod workbook;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dbdcx::Error;
 use dbdcx::arrow_schema::SchemaRef;
 use dbdcx::functions::{
     BoxedWorkStep, Context, Description, Function, HostContext, Metadata, Morsel, StepOptions, Unit, WorkStep,
 };
+use dbdcx::runtime::external_sources::ExternalSource;
 use serde::{Deserialize, Serialize};
 
 use columns::{BatchBuilder, Column, Inference};
 use range::Range;
 use workbook::{Cells, Workbook};
 
-/// The arguments of the call. All but the URL can be missing or empty.
+/// The arguments of the call. All but the source can be missing or empty.
 struct Arguments {
-    url: String,
+    /// At least one file
+    files: Vec<ExternalSource>,
     /// The first worksheet by default
     sheet: Option<String>,
     range: Range,
@@ -36,7 +42,8 @@ struct Arguments {
 /// What planning found out, for the execution.
 #[derive(Deserialize, Serialize)]
 struct Plan {
-    sheet: String,
+    /// The sheet of every file; None if it is the first one, with different names
+    sheet: Option<String>,
     header: bool,
     /// The column of the sheet that the first output column is, from 0
     first_column: u32,
@@ -50,15 +57,26 @@ struct ReadXlsx {
     plan: Plan,
     range: Range,
     schema: SchemaRef,
-    /// The file until the only morsel takes it
-    workbook: Mutex<Option<Workbook>>,
+    files: Vec<ExternalSource>,
+    /// The file of the next morsel
+    next: AtomicUsize,
+}
+
+/// Names the file in an error, unless the SDK did already.
+fn in_file(file: &ExternalSource, error: Error) -> Error {
+    match error.0.contains(&file.path) {
+        true => error,
+        false => Error::new(format!("{}: {error}", file.path)),
+    }
 }
 
 impl Arguments {
     fn new(metadata: &Metadata) -> Result<Self, Error> {
         let count = metadata.root().arguments().map_or(0, |arguments| arguments.len());
         if count > 4 {
-            return Err(Error::new("read_xlsx has the arguments url, sheet, range and header"));
+            return Err(Error::new(
+                "read_xlsx has the arguments source, sheet, range and header",
+            ));
         }
         let optional = |position: usize| match position < count {
             true => Ok(Some(metadata.string_argument(position)?).filter(|value| !value.is_empty())),
@@ -70,8 +88,12 @@ impl Arguments {
             Some("false") => Some(false),
             Some(other) => return Err(Error::new(format!("header is '{other}' instead of 'true' or 'false'"))),
         };
+        let files = metadata.external_sources(0)?;
+        if files.is_empty() {
+            return Err(Error::new("there is no file to read"));
+        }
         Ok(Self {
-            url: metadata.string_argument(0)?,
+            files,
             sheet: optional(1)?,
             range: optional(2)?.map_or(Ok(Range::default()), |range| range.parse())?,
             header,
@@ -79,21 +101,45 @@ impl Arguments {
     }
 }
 
+/// Reads the sheet of a file for the names and the types of the columns. The first file begins the inference.
+async fn infer(
+    inference: &mut Option<Inference>,
+    file: &ExternalSource,
+    arguments: &Arguments,
+    cx: &HostContext,
+) -> Result<String, Error> {
+    let mut workbook = Workbook::open(file, cx).await?;
+    let sheet = workbook.sheet(arguments.sheet.as_deref())?;
+    let mut rows = workbook.rows(&sheet, arguments.range).await?;
+    let mut cells = Cells::new();
+    if !rows.next(&mut cells, cx).await? {
+        return Err(Error::new(format!("sheet '{sheet}' has no values in the range")));
+    }
+    let inference = match inference {
+        Some(inference) => {
+            inference.add_file(&cells)?;
+            inference
+        }
+        None => inference.insert(Inference::new(arguments.range, arguments.header, &cells)),
+    };
+    while rows.next(&mut cells, cx).await? {
+        inference.add(&cells);
+    }
+    Ok(sheet)
+}
+
 impl Function for ReadXlsx {
     async fn describe_call(metadata: &Metadata, cx: &HostContext) -> Result<Description, Error> {
         let arguments = Arguments::new(metadata)?;
-        let mut workbook = Workbook::download(&arguments.url, cx).await?;
-        let sheet = workbook.sheet(arguments.sheet.as_deref())?;
-        let mut rows = workbook.rows(&sheet, arguments.range)?;
-        let mut cells = Cells::new();
-        if !rows.next(&mut cells, cx).await? {
-            return Err(Error::new(format!("sheet '{sheet}' has no values in the range")));
+        let mut inference = None;
+        let mut sheets = vec![];
+        for file in &arguments.files {
+            let sheet = infer(&mut inference, file, &arguments, cx).await;
+            sheets.push(sheet.map_err(|error| in_file(file, error))?);
         }
-        let mut inference = Inference::new(arguments.range, arguments.header, &cells);
-        while rows.next(&mut cells, cx).await? {
-            inference.add(&cells);
-        }
-        let plan = inference.finish(sheet);
+        sheets.dedup();
+        let sheet = sheets.pop().filter(|_| sheets.is_empty());
+        let plan = inference.ok_or("there is no file to read")?.finish(sheet);
         let plan_data = serde_json::to_vec(&plan).map_err(|e| Error::new(e.to_string()))?;
         Ok(Description {
             plan_data: Some(plan_data),
@@ -101,16 +147,18 @@ impl Function for ReadXlsx {
         })
     }
 
-    async fn prepare_executor(metadata: &Metadata, cx: &HostContext) -> Result<Self, Error> {
+    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
         let arguments = Arguments::new(metadata)?;
         let plan = metadata.plan_data().ok_or("the call was not planned")?;
-        let plan: Plan = serde_json::from_slice(plan).map_err(|e| Error::new(e.to_string()))?;
-        let workbook = Workbook::download(&arguments.url, cx).await?;
+        let mut plan: Plan = serde_json::from_slice(plan).map_err(|e| Error::new(e.to_string()))?;
+        // With a sheet in the call, its name can still differ in case between the files
+        plan.sheet = plan.sheet.or(arguments.sheet);
         Ok(Self {
             range: arguments.range,
             schema: Arc::new(columns::schema(&plan.columns)),
             plan,
-            workbook: Mutex::new(Some(workbook)),
+            files: arguments.files,
+            next: AtomicUsize::new(0),
         })
     }
 
@@ -119,25 +167,12 @@ impl Function for ReadXlsx {
     }
 }
 
-impl WorkStep for ReadXlsx {
-    type LocalState = ();
-
-    /// Serial: a sheet is one compressed XML document.
-    fn options(&self) -> StepOptions {
-        StepOptions::new("read")
-            .serial()
-            .unit(Unit::Rows)
-            .estimate(self.plan.rows)
-    }
-
-    /// Reads the whole sheet.
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        let workbook = self.workbook.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let Some(mut workbook) = workbook else {
-            return Ok(Morsel::Done);
-        };
+impl ReadXlsx {
+    async fn read(&self, file: &ExternalSource, cx: &mut Context) -> Result<(), Error> {
         let plan = &self.plan;
-        let mut rows = workbook.rows(&plan.sheet, self.range)?;
+        let mut workbook = Workbook::open(file, cx).await?;
+        let sheet = workbook.sheet(plan.sheet.as_deref())?;
+        let mut rows = workbook.rows(&sheet, self.range).await?;
         let mut cells = Cells::new();
         if plan.header {
             rows.next(&mut cells, cx).await?;
@@ -158,7 +193,28 @@ impl WorkStep for ReadXlsx {
                 }
             }
         }
-        Ok(Morsel::Done)
+        Ok(())
+    }
+}
+
+impl WorkStep for ReadXlsx {
+    type LocalState = ();
+
+    /// Serial: a sheet is one compressed XML document, and the memory may only be enough for one file at a time.
+    fn options(&self) -> StepOptions {
+        StepOptions::new("read")
+            .serial()
+            .unit(Unit::Rows)
+            .estimate(self.plan.rows)
+    }
+
+    /// Reads the sheet of one file.
+    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
+        let Some(file) = self.files.get(self.next.fetch_add(1, Ordering::Relaxed)) else {
+            return Ok(Morsel::Done);
+        };
+        self.read(file, cx).await.map_err(|error| in_file(file, error))?;
+        Ok(Morsel::More)
     }
 }
 

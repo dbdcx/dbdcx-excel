@@ -98,3 +98,26 @@ pub fn texts() -> Vec<u8> {
     }
     workbook.save_to_buffer().unwrap()
 }
+
+/// The rows of the sheet `Large` of [`with_large_sheet`], without the header.
+#[allow(dead_code, reason = "the server of the browser tests does not use it")]
+pub const LARGE_ROWS: u32 = 300_000;
+
+/// A large sheet between two small ones, each with the column `sheet`. The small ones have their name in it.
+#[allow(dead_code, reason = "the server of the browser tests does not use it")]
+pub fn with_large_sheet() -> Vec<u8> {
+    let mut workbook = Workbook::new();
+    for name in ["Small", "Large", "Last"] {
+        let sheet = workbook.add_worksheet().set_name(name).unwrap();
+        sheet.write(0, 0, "sheet").unwrap();
+        if name != "Large" {
+            sheet.write(1, 0, name).unwrap();
+            continue;
+        }
+        for row in 1..=LARGE_ROWS {
+            // Digits that hardly compress
+            sheet.write(row, 0, f64::from(row).sin()).unwrap();
+        }
+    }
+    workbook.save_to_buffer().unwrap()
+}
