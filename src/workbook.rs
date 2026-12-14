@@ -21,6 +21,8 @@ const WORKBOOK: [&str; 6] = [
     "workbook.xml.rels",
     "_rels/.rels",
 ];
+/// How many rows are read before the host is asked again whether it wants its thread back.
+const ROWS_PER_QUESTION: u64 = 1024;
 
 pub struct Workbook {
     xlsx: Xlsx<File>,
@@ -37,6 +39,8 @@ pub struct Cells<'a> {
 
 /// The rows of a sheet in a range.
 pub struct Rows<'a> {
+    /// The rows read so far
+    read: u64,
     reader: XlsxCellReader<'a, File>,
     range: Range,
     /// By the style of a cell
@@ -112,6 +116,7 @@ impl Workbook {
             NumberFormat::new(format.map_or("", |format| &format.format_code))
         };
         Ok(Rows {
+            read: 0,
             formats: reader.styles().iter().map(format).collect(),
             reader,
             range,
@@ -133,7 +138,8 @@ impl<'a> Rows<'a> {
     pub async fn next(&mut self, cells: &mut Cells<'a>, cx: &HostContext) -> Result<bool, Error> {
         cells.values.clear();
         while cells.values.is_empty() && !self.done {
-            if cx.should_yield() {
+            self.read += 1;
+            if self.read.is_multiple_of(ROWS_PER_QUESTION) && cx.should_yield() {
                 cx.yield_now().await;
             }
             self.read_row(cells)?;
