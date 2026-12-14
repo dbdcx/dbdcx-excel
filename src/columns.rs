@@ -11,7 +11,7 @@ use dbdcx::arrow_array::builder::{
 use dbdcx::arrow_array::types::IntervalMonthDayNano;
 use dbdcx::arrow_array::{ArrayRef, RecordBatch};
 use dbdcx::arrow_schema::{DataType, Field, IntervalUnit, Schema, SchemaRef, TimeUnit};
-use serde::{Deserialize, Serialize};
+use dbdcx::serde::{Deserialize, Serialize};
 
 use crate::Plan;
 use crate::range::{Range, column_letters};
@@ -22,6 +22,7 @@ use crate::workbook::Cells;
 const BATCH_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(crate = "dbdcx::serde")]
 pub enum ColumnType {
     Bool,
     Double,
@@ -33,6 +34,7 @@ pub enum ColumnType {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(crate = "dbdcx::serde")]
 pub struct Column {
     name: String,
     column_type: ColumnType,

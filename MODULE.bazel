@@ -7,7 +7,7 @@ module(
 bazel_dep(name = "dbdcx", version = "0.1.0")
 git_override(
     module_name = "dbdcx",
-    commit = "7f2e4196c8482eeb53371dc5ebcb33f86dbeccce",
+    commit = "cfbff91fdc3ff93d0d07ce39e8f78fe1f107c7b7",
     remote = "https://github.com/dbdcx/dbdc-extension-sdk.git",
 )
 
@@ -62,17 +62,6 @@ crate.spec(
     features = ["deflate"],
     package = "zip",
     version = "9.1",
-)
-
-# The plan data
-crate.spec(
-    features = ["derive"],
-    package = "serde",
-    version = "1",
-)
-crate.spec(
-    package = "serde_json",
-    version = "1",
 )
 
 # Writes the files of the tests

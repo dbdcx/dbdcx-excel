@@ -12,8 +12,8 @@ use dbdcx::arrow_array::types::{
 use dbdcx::arrow_array::{Array, RecordBatch};
 use dbdcx::arrow_ipc::reader::StreamReader;
 use dbdcx::arrow_schema::DataType;
-use dbdcx_test_core::coroutine::{Options, Run};
 use dbdcx_test_core::functions::{table_metadata, with_external_sources};
+use dbdcx_test_core::scheduler::{Options, Run};
 use dbdcx_test_core::{ExternalSourceFile, Result};
 use dbdcx_test_native::Runtime;
 use dbdcx_test_native::client::HttpClient;
@@ -301,7 +301,7 @@ fn many_rows_become_many_outputs() {
     let run = Source::new(workbooks::numbers(200_000)).run(&[]).unwrap();
     let outputs = outputs(&run);
     assert!(outputs.len() > 1);
-    // One morsel emits them, so they are in order
+    // `run` emits them itself, so they are in order
     let numbers: Vec<_> = outputs.iter().flat_map(|output| doubles(output, 0)).flatten().collect();
     assert!(numbers.iter().copied().eq((0..200_000).map(f64::from)));
     let names: Vec<_> = outputs.iter().flat_map(|output| texts(output, 1)).flatten().collect();

@@ -14,15 +14,12 @@ mod value;
 mod workbook;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dbdcx::Error;
 use dbdcx::arrow_schema::SchemaRef;
-use dbdcx::functions::{
-    BoxedWorkStep, Context, Description, Function, HostContext, Metadata, Morsel, StepOptions, Unit, WorkStep,
-};
+use dbdcx::functions::{Context, Description, Function, HostContext, Metadata, Unit};
 use dbdcx::runtime::external_sources::ExternalSource;
-use serde::{Deserialize, Serialize};
+use dbdcx::serde::{Deserialize, Serialize};
 
 use columns::{BatchBuilder, Column, Inference};
 use range::Range;
@@ -41,6 +38,7 @@ struct Arguments {
 
 /// What planning found out, for the execution.
 #[derive(Deserialize, Serialize)]
+#[serde(crate = "dbdcx::serde")]
 struct Plan {
     /// The sheet of every file; None if it is the first one, with different names
     sheet: Option<String>,
@@ -52,15 +50,7 @@ struct Plan {
     rows: u64,
 }
 
-/// The function, and its only step.
-struct ReadXlsx {
-    plan: Plan,
-    range: Range,
-    schema: SchemaRef,
-    files: Vec<ExternalSource>,
-    /// The file of the next morsel
-    next: AtomicUsize,
-}
+struct ReadXlsx;
 
 /// Names the file in an error, unless the SDK did already.
 fn in_file(file: &ExternalSource, error: Error) -> Error {
@@ -140,82 +130,62 @@ impl Function for ReadXlsx {
         sheets.dedup();
         let sheet = sheets.pop().filter(|_| sheets.is_empty());
         let plan = inference.ok_or("there is no file to read")?.finish(sheet);
-        let plan_data = serde_json::to_vec(&plan).map_err(|e| Error::new(e.to_string()))?;
-        Ok(Description {
-            plan_data: Some(plan_data),
+        let description = Description {
+            progress: Unit::Rows,
             ..Description::from_schema(&columns::schema(&plan.columns))?
-        })
+        };
+        description.with_plan(&plan)
     }
 
-    async fn prepare_executor(metadata: &Metadata, _: &HostContext) -> Result<Self, Error> {
+    /// Reads the files one after the other, without tasks: a sheet is one compressed XML document, and the memory may only be
+    /// enough for one file at a time.
+    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
         let arguments = Arguments::new(metadata)?;
-        let plan = metadata.plan_data().ok_or("the call was not planned")?;
-        let mut plan: Plan = serde_json::from_slice(plan).map_err(|e| Error::new(e.to_string()))?;
+        let mut plan: Plan = metadata.plan()?;
         // With a sheet in the call, its name can still differ in case between the files
         plan.sheet = plan.sheet.or(arguments.sheet);
-        Ok(Self {
-            range: arguments.range,
-            schema: Arc::new(columns::schema(&plan.columns)),
-            plan,
-            files: arguments.files,
-            next: AtomicUsize::new(0),
-        })
-    }
-
-    async fn begin_work(self, _: &HostContext) -> Result<Option<BoxedWorkStep>, Error> {
-        Ok(Some(self.boxed()))
-    }
-}
-
-impl ReadXlsx {
-    async fn read(&self, file: &ExternalSource, cx: &mut Context) -> Result<(), Error> {
-        let plan = &self.plan;
-        let mut workbook = Workbook::open(file, cx).await?;
-        let sheet = workbook.sheet(plan.sheet.as_deref())?;
-        let mut rows = workbook.rows(&sheet, self.range).await?;
-        let mut cells = Cells::new();
-        if plan.header {
-            rows.next(&mut cells, cx).await?;
-            columns::check_header(plan, &cells)?;
-        }
-        let mut batch = BatchBuilder::new(plan, self.schema.clone());
-        let mut more = true;
-        while more {
-            more = rows.next(&mut cells, cx).await?;
-            if more {
-                batch.add(&cells)?;
-            }
-            if batch.is_full() || !more {
-                let output = batch.finish()?;
-                if output.num_rows() > 0 {
-                    cx.emit_batch(&output).await?;
-                    cx.progress(output.num_rows() as u64);
-                }
-            }
+        cx.estimate(plan.rows);
+        let schema = Arc::new(columns::schema(&plan.columns));
+        for file in &arguments.files {
+            let read = read(file, &plan, arguments.range, &schema, cx).await;
+            read.map_err(|error| in_file(file, error))?;
         }
         Ok(())
     }
 }
 
-impl WorkStep for ReadXlsx {
-    type LocalState = ();
-
-    /// Serial: a sheet is one compressed XML document, and the memory may only be enough for one file at a time.
-    fn options(&self) -> StepOptions {
-        StepOptions::new("read")
-            .serial()
-            .unit(Unit::Rows)
-            .estimate(self.plan.rows)
+/// Emits the rows of the sheet of one file.
+async fn read(
+    file: &ExternalSource,
+    plan: &Plan,
+    range: Range,
+    schema: &SchemaRef,
+    cx: &mut Context,
+) -> Result<(), Error> {
+    let mut workbook = Workbook::open(file, cx).await?;
+    let sheet = workbook.sheet(plan.sheet.as_deref())?;
+    let mut rows = workbook.rows(&sheet, range).await?;
+    let mut cells = Cells::new();
+    if plan.header {
+        rows.next(&mut cells, cx).await?;
+        columns::check_header(plan, &cells)?;
     }
-
-    /// Reads the sheet of one file.
-    async fn work(&self, _: &mut (), cx: &mut Context) -> Result<Morsel, Error> {
-        let Some(file) = self.files.get(self.next.fetch_add(1, Ordering::Relaxed)) else {
-            return Ok(Morsel::Done);
-        };
-        self.read(file, cx).await.map_err(|error| in_file(file, error))?;
-        Ok(Morsel::More)
+    let mut batch = BatchBuilder::new(plan, schema.clone());
+    let mut more = true;
+    while more {
+        more = rows.next(&mut cells, cx).await?;
+        if more {
+            batch.add(&cells)?;
+        }
+        if batch.is_full() || !more {
+            let output = batch.finish()?;
+            if output.num_rows() > 0 {
+                cx.emit_batch(&output).await?;
+                cx.progress(output.num_rows() as u64);
+            }
+        }
     }
+    Ok(())
 }
 
 dbdcx::export! {
