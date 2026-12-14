@@ -8,6 +8,8 @@ exports_files([
 
 DEPS = [
     "@crates//:calamine",
+    "@crates//:serde",
+    "@crates//:serde_json",
     "@crates//:zip",
 ]
 

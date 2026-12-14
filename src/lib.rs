@@ -16,10 +16,11 @@ mod workbook;
 use std::sync::Arc;
 
 use dbdcx::Error;
+use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_schema::SchemaRef;
-use dbdcx::functions::{Context, Description, Function, HostContext, Metadata, Unit};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Unit, Worker};
 use dbdcx::runtime::external_sources::ExternalSource;
-use dbdcx::serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use columns::{BatchBuilder, Column, Inference};
 use range::Range;
@@ -36,9 +37,8 @@ struct Arguments {
     header: Option<bool>,
 }
 
-/// What planning found out, for the execution.
+/// What planning found out, for the execution. The plan data is this as JSON.
 #[derive(Deserialize, Serialize)]
-#[serde(crate = "dbdcx::serde")]
 struct Plan {
     /// The sheet of every file; None if it is the first one, with different names
     sheet: Option<String>,
@@ -51,6 +51,14 @@ struct Plan {
 }
 
 struct ReadXlsx;
+
+impl Plan {
+    /// The plan of a call that is executed.
+    fn new(metadata: &Metadata) -> Result<Self, Error> {
+        let plan = metadata.plan_data().ok_or("the call was not planned")?;
+        serde_json::from_slice(plan).map_err(|e| Error::new(e.to_string()))
+    }
+}
 
 /// Names the file in an error, unless the SDK did already.
 fn in_file(file: &ExternalSource, error: Error) -> Error {
@@ -130,28 +138,36 @@ impl Function for ReadXlsx {
         sheets.dedup();
         let sheet = sheets.pop().filter(|_| sheets.is_empty());
         let plan = inference.ok_or("there is no file to read")?.finish(sheet);
-        let description = Description {
+        let plan_data = serde_json::to_vec(&plan).map_err(|e| Error::new(e.to_string()))?;
+        Ok(Description {
+            plan_data: Some(plan_data),
             progress: Unit::Rows,
             ..Description::from_schema(&columns::schema(&plan.columns))?
-        };
-        description.with_plan(&plan)
+        })
     }
 
-    /// Reads the files one after the other, without tasks: a sheet is one compressed XML document, and the memory may only be
-    /// enough for one file at a time.
-    async fn run(metadata: &Metadata, cx: &mut Context) -> Result<(), Error> {
-        let arguments = Arguments::new(metadata)?;
-        let mut plan: Plan = metadata.plan()?;
-        // With a sheet in the call, its name can still differ in case between the files
-        plan.sheet = plan.sheet.or(arguments.sheet);
-        cx.estimate(plan.rows);
-        let schema = Arc::new(columns::schema(&plan.columns));
-        for file in &arguments.files {
-            let read = read(file, &plan, arguments.range, &schema, cx).await;
-            read.map_err(|error| in_file(file, error))?;
-        }
-        Ok(())
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        scheduler.estimate(Plan::new(metadata)?.rows);
+        scheduler
+            .schedule_task(&mut Task::new(read_files).state(metadata.bytes()))
+            .await
     }
+}
+
+/// The only worker: reads the files one after the other. A sheet is one compressed XML document, and the memory may only be
+/// enough for one file at a time.
+async fn read_files(metadata: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    let metadata = Metadata::parse(metadata.to_vec())?;
+    let arguments = Arguments::new(&metadata)?;
+    let mut plan = Plan::new(&metadata)?;
+    // With a sheet in the call, its name can still differ in case between the files
+    plan.sheet = plan.sheet.or(arguments.sheet);
+    let schema = Arc::new(columns::schema(&plan.columns));
+    for file in &arguments.files {
+        let read = read(file, &plan, arguments.range, &schema, worker).await;
+        read.map_err(|error| in_file(file, error))?;
+    }
+    Ok(Vec::new())
 }
 
 /// Emits the rows of the sheet of one file.
@@ -160,28 +176,28 @@ async fn read(
     plan: &Plan,
     range: Range,
     schema: &SchemaRef,
-    cx: &mut Context,
+    worker: &mut Worker,
 ) -> Result<(), Error> {
-    let mut workbook = Workbook::open(file, cx).await?;
+    let mut workbook = Workbook::open(file, worker).await?;
     let sheet = workbook.sheet(plan.sheet.as_deref())?;
     let mut rows = workbook.rows(&sheet, range).await?;
     let mut cells = Cells::new();
     if plan.header {
-        rows.next(&mut cells, cx).await?;
+        rows.next(&mut cells, worker).await?;
         columns::check_header(plan, &cells)?;
     }
     let mut batch = BatchBuilder::new(plan, schema.clone());
     let mut more = true;
     while more {
-        more = rows.next(&mut cells, cx).await?;
+        more = rows.next(&mut cells, worker).await?;
         if more {
             batch.add(&cells)?;
         }
         if batch.is_full() || !more {
             let output = batch.finish()?;
             if output.num_rows() > 0 {
-                cx.emit_batch(&output).await?;
-                cx.progress(output.num_rows() as u64);
+                worker.emit_batch(&output).await?;
+                worker.progress(output.num_rows() as u64);
             }
         }
     }
