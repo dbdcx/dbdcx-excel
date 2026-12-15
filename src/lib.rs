@@ -149,7 +149,7 @@ impl Function for ReadXlsx {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         scheduler.estimate(Plan::new(metadata)?.rows);
         scheduler
-            .schedule_task(&mut Task::new(read_files).state(metadata.bytes()))
+            .schedule_task(&mut Task::new(read_files).constant_state(metadata.bytes()).produces_output())
             .await
     }
 }
@@ -196,7 +196,7 @@ async fn read(
         if batch.is_full() || !more {
             let output = batch.finish()?;
             if output.num_rows() > 0 {
-                worker.consume_output_batch(&output).await?;
+                worker.emit_rows(&output).await?;
                 worker.progress(output.num_rows() as u64);
             }
         }
