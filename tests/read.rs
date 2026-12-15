@@ -70,7 +70,6 @@ impl Source {
         };
         let description = pool.plan(&http, &call(&self.planned)?, &options)?;
         let run = pool.run_planned(&http, description, &call(&self.executed)?, &options)?;
-        pool.release().unwrap();
         let sources = runtime.external_sources().lock().unwrap();
         assert_eq!(sources.live(), 0, "every reader is dropped");
         Ok((run, sources.bytes_read()))
