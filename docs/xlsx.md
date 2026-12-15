@@ -9,7 +9,7 @@ A [dbdcx](https://github.com/dbdcx/dbdc-extension-sdk) extension that reads Exce
    fine. Other column names, more columns or values of other types are an error.
 
 The files are external sources (runtime contract of the SDK): the host finds and reads them, with its own credentials. The
-extension sends no HTTP requests and sees no secrets. An Excel file is a zip archive. If the source has random access, the
+extension sends no HTTP requests and never sees the credentials. An Excel file is a zip archive. If the source has random access, the
 extension reads the directory at its end, then the parts that describe the workbook, then the sheet, with up to 4 reads
 of 1 MiB at the same time. It does not read other sheets or images. It reads files of up to 1 MiB, and sources without
 random access, as a whole.

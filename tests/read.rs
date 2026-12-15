@@ -65,7 +65,7 @@ impl Source {
         let call = |files: &[ExternalSourceFile]| {
             let table = runtime.external_sources();
             table.lock().unwrap().bind(BINDING, Some(files.to_vec()));
-            let metadata = table_metadata("read_xlsx", arguments, &[], &[])?;
+            let metadata = table_metadata("read_xlsx", arguments, &[])?;
             with_external_sources(&metadata, 0, BINDING, Some(files))
         };
         let description = pool.plan(&http, &call(&self.planned)?, &options)?;
