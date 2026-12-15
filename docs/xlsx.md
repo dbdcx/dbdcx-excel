@@ -65,6 +65,16 @@ was saved with the file.
 - Dates in ISO 8601, which Excel does not write by default, are Varchar.
 - The module has no `dbdcx-manifest` section yet, the SDK has no tool to embed it.
 
+## Log
+
+Events for the log of the host, for those who run it. The host adds the call and the time.
+
+| Topic | Level | JSON |
+| --- | --- | --- |
+| `planned` | info | `files`, `sheet`, `columns`, `rows`: what planning found |
+| `file-read` | trace | `file`, `sheet`, `rows` |
+| `too-large` | error | `xml_bytes`, `needed_bytes`: users learn only that the file is too large |
+
 ## Build and test
 
 `bazel build -c opt //:xlsx` builds `bazel-bin/xlsx.wasm`. `bazel test //...` runs it on the native and the browser test

@@ -20,7 +20,9 @@ use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_schema::SchemaRef;
 use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Unit, Worker};
 use dbdcx::runtime::external_sources::ExternalSource;
+use dbdcx::runtime::logging::{self, Level};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use columns::{BatchBuilder, Column, Inference};
 use range::Range;
@@ -58,6 +60,11 @@ impl Plan {
         let plan = metadata.plan_data().ok_or("the call was not planned")?;
         serde_json::from_slice(plan).map_err(|e| Error::new(e.to_string()))
     }
+}
+
+/// Adds an event to the log of the host, for those who run it.
+fn log(level: Level, topic: &str, json: serde_json::Value) {
+    logging::log(level, topic, &json.to_string());
 }
 
 /// Names the file in an error, unless the SDK did already.
@@ -138,6 +145,12 @@ impl Function for ReadXlsx {
         sheets.dedup();
         let sheet = sheets.pop().filter(|_| sheets.is_empty());
         let plan = inference.ok_or("there is no file to read")?.finish(sheet);
+        let (files, columns) = (arguments.files.len(), plan.columns.len());
+        log(
+            Level::Info,
+            "planned",
+            json!({"files": files, "sheet": plan.sheet, "columns": columns, "rows": plan.rows}),
+        );
         let plan_data = serde_json::to_vec(&plan).map_err(|e| Error::new(e.to_string()))?;
         Ok(Description {
             plan_data: Some(plan_data),
@@ -188,6 +201,7 @@ async fn read(
     }
     let mut batch = BatchBuilder::new(plan, schema.clone());
     let mut more = true;
+    let mut read = 0;
     while more {
         more = rows.next(&mut cells, worker).await?;
         if more {
@@ -198,9 +212,15 @@ async fn read(
             if output.num_rows() > 0 {
                 worker.emit_rows(&output).await?;
                 worker.progress(output.num_rows() as u64);
+                read += output.num_rows();
             }
         }
     }
+    log(
+        Level::Trace,
+        "file-read",
+        json!({"file": file.path, "sheet": sheet, "rows": read}),
+    );
     Ok(())
 }
 
