@@ -4,7 +4,7 @@ description = """
 Reads the worksheets of Excel files (xlsx and xlsm). The files are external sources: the database reads them with its \
 own credentials, and the extension sends no requests of its own.
 """
-version = "0.1.0"
+version = "0.0.1"
 
 [[functions]]
 name = "read_xlsx"
