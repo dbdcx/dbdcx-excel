@@ -1,4 +1,4 @@
-name = "xlsx"
+name = "dbdcx-excel"
 title = "Excel Files"
 description = """
 Reads the worksheets of Excel files (xlsx and xlsm). The files are external sources: the database reads them with its \
