@@ -162,8 +162,9 @@ impl Function for ReadXlsx {
     async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
         scheduler.estimate(Plan::new(metadata)?.rows);
         scheduler
-            .schedule_task(&mut Task::new(read_files).constant_state(metadata.bytes()).produces_output())
-            .await
+            .schedule_task(Task::new(read_files).constant_state(metadata.bytes()).produces_output())
+            .await?;
+        Ok(())
     }
 }
 
