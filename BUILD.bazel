@@ -22,7 +22,7 @@ dbdcx_rust(
     deps = DEPS,
 )
 
-# The extension on the native test host of the SDK
+# The compiled extension on dbdcx-driver
 rust_test(
     name = "read_test",
     srcs = [
@@ -35,9 +35,8 @@ rust_test(
     deps = [
         "@crates//:rust_xlsxwriter",
         "@crates//:zip",
+        "@dbdcx//packages/dbdcx-driver:dbdcx_driver",
         "@dbdcx//packages/dbdcx-rust:dbdcx",
-        "@dbdcx//packages/dbdcx-test-core:dbdcx_test_core",
-        "@dbdcx//packages/dbdcx-test-native:dbdcx_test_native",
     ],
 )
 

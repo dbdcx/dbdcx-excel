@@ -1,8 +1,9 @@
-//! `read_xlsx` on the native test host of the SDK, with external sources in memory.
+//! `read_xlsx` through `dbdcx-driver`, with external sources in memory.
 
 mod workbooks;
 
 use std::io::{Cursor, Write};
+use std::sync::LazyLock;
 
 use dbdcx::arrow_array::cast::AsArray;
 use dbdcx::arrow_array::types::{
@@ -10,72 +11,52 @@ use dbdcx::arrow_array::types::{
     TimestampMicrosecondType,
 };
 use dbdcx::arrow_array::{Array, RecordBatch};
-use dbdcx::arrow_ipc::reader::StreamReader;
 use dbdcx::arrow_schema::DataType;
-use dbdcx_test_core::functions::{table_metadata, with_external_sources};
-use dbdcx_test_core::scheduler::{Options, Run};
-use dbdcx_test_core::{ExternalSourceFile, Result};
-use dbdcx_test_native::Runtime;
-use dbdcx_test_native::client::HttpClient;
-use dbdcx_test_native::pool::Pool;
+use dbdcx_driver::{Argument, Call, Extension, ExternalSourceFile, Kind, Output, Result};
 use rust_xlsxwriter::{Format, Workbook, Worksheet};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 const PATH: &str = "s3://bucket/file.xlsx";
-const BINDING: u32 = 1;
 
-/// The files of the first argument.
-struct Source {
-    planned: Vec<ExternalSourceFile>,
-    executed: Vec<ExternalSourceFile>,
-}
+static XLSX: LazyLock<Extension> = LazyLock::new(|| {
+    let path = std::env::var_os("XLSX_WASM").expect("XLSX_WASM is set by bazel test");
+    Extension::load_file(path).unwrap()
+});
+
+struct Source(Argument);
 
 impl Source {
     fn new(file: Vec<u8>) -> Self {
         Self::files(vec![ExternalSourceFile::new(PATH, file)])
     }
 
+    fn sequential(file: Vec<u8>) -> Self {
+        Self::files(vec![ExternalSourceFile::sequential(PATH, file)])
+    }
+
     fn files(files: Vec<ExternalSourceFile>) -> Self {
-        Self {
-            planned: files.clone(),
-            executed: files,
-        }
+        Self(Argument::Files(files))
     }
 
     fn changing(planned: Vec<u8>, executed: Vec<u8>) -> Self {
-        Self {
+        Self(Argument::ChangingFiles {
             planned: vec![ExternalSourceFile::new(PATH, planned)],
             executed: vec![ExternalSourceFile::new(PATH, executed)],
-        }
+        })
     }
 
-    /// Calls `read_xlsx(source, arguments...)`.
-    fn run(&self, arguments: &[&str]) -> Result<Run> {
-        Ok(self.run_and_count(arguments)?.0)
+    fn run(self, arguments: &[&str]) -> Result<Output> {
+        let mut call = Call::new(Kind::Table, "read_xlsx");
+        call.arguments.push(self.0);
+        call.arguments
+            .extend(arguments.iter().map(|&s| Argument::Text(s.into())));
+        let output = XLSX.run(&call, &())?;
+        assert_eq!(output.live_external_sources, 0, "every reader is dropped");
+        Ok(output)
     }
 
-    /// Also returns the bytes that planning and execution read.
-    fn run_and_count(&self, arguments: &[&str]) -> Result<(Run, u64)> {
-        let path = std::env::var_os("XLSX_WASM").expect("XLSX_WASM is set by bazel test");
-        let runtime = Runtime::load(&std::fs::read(path).unwrap()).unwrap();
-        let pool = Pool::new(&runtime, 2).unwrap();
-        // The function sends no requests
-        let (http, options) = (HttpClient::default(), Options::default());
-        let call = |files: &[ExternalSourceFile]| {
-            let table = runtime.external_sources();
-            table.lock().unwrap().bind(BINDING, Some(files.to_vec()));
-            let metadata = table_metadata("read_xlsx", arguments, &[])?;
-            with_external_sources(&metadata, 0, BINDING, Some(files))
-        };
-        let description = pool.plan(&http, &call(&self.planned)?, &options)?;
-        let run = pool.run_planned(&http, description, &call(&self.executed)?, &options)?;
-        let sources = runtime.external_sources().lock().unwrap();
-        assert_eq!(sources.live(), 0, "every reader is dropped");
-        Ok((run, sources.bytes_read()))
-    }
-
-    fn error(&self, arguments: &[&str]) -> String {
+    fn error(self, arguments: &[&str]) -> String {
         self.run(arguments).unwrap_err().0
     }
 }
@@ -120,17 +101,6 @@ fn raw_workbook(properties: &str, rows: &str) -> Vec<u8> {
     archive.finish().unwrap().into_inner()
 }
 
-fn outputs(run: &Run) -> Vec<RecordBatch> {
-    let read = |output: &Vec<u8>| StreamReader::try_new(output.as_slice(), None).unwrap().next().unwrap();
-    run.outputs.iter().map(|output| read(output).unwrap()).collect()
-}
-
-fn one_output(run: &Run) -> RecordBatch {
-    let mut outputs = outputs(run);
-    assert_eq!(outputs.len(), 1);
-    outputs.remove(0)
-}
-
 fn doubles(batch: &RecordBatch, column: usize) -> Vec<Option<f64>> {
     batch.column(column).as_primitive::<Float64Type>().iter().collect()
 }
@@ -142,8 +112,8 @@ fn texts(batch: &RecordBatch, column: usize) -> Vec<Option<&str>> {
 #[test]
 fn the_first_sheet_is_the_default() {
     let run = Source::new(workbooks::orders()).run(&[]).unwrap();
-    assert_eq!(run.description.columns, ["id", "customer", "price"]);
-    let output = one_output(&run);
+    assert_eq!(run.columns(), ["id", "customer", "price"]);
+    let output = run.one_batch().unwrap();
     assert_eq!(doubles(&output, 0), [Some(1.0), Some(2.0), Some(3.0)]);
     assert_eq!(texts(&output, 1), [Some("Zoë"), Some("Ann & Bob"), Some("Eve")]);
     assert_eq!(doubles(&output, 2), [Some(9.99), Some(0.5), None]);
@@ -153,29 +123,38 @@ fn the_first_sheet_is_the_default() {
 fn a_sheet_and_a_range_can_be_chosen() {
     let source = || Source::new(workbooks::orders());
     let run = source().run(&["report 2024", "B3:D5"]).unwrap();
-    assert_eq!(run.description.columns, ["region", "2023", "2024"]);
-    let output = one_output(&run);
+    assert_eq!(run.columns(), ["region", "2023", "2024"]);
+    let output = run.one_batch().unwrap();
     assert_eq!(texts(&output, 0), [Some("north"), Some("south")]);
     assert_eq!(doubles(&output, 1), [Some(30.0), Some(40.0)]);
     assert_eq!(doubles(&output, 2), [Some(60.0), Some(80.0)]);
 
     // Open at the end: with the formula, whose result is in the file, and with the column without values
     let run = source().run(&["Report 2024", "3:100"]).unwrap();
-    assert_eq!(run.description.columns, ["region", "2023", "2024", "note"]);
-    let output = one_output(&run);
+    assert_eq!(run.columns(), ["region", "2023", "2024", "note"]);
+    let output = run.one_batch().unwrap();
     assert_eq!(doubles(&output, 1), [Some(30.0), Some(40.0), Some(70.0)]);
     assert_eq!(texts(&output, 3), [None, None, None]);
 
+    let run = Source::sequential(workbooks::orders())
+        .run(&["Report 2024", "B3:D6", "true"])
+        .unwrap();
+    let output = run.one_batch().unwrap();
+    assert_eq!(run.columns(), ["region", "2023", "2024"]);
+    assert_eq!(texts(&output, 0), [Some("north"), Some("south"), Some("total")]);
+    assert_eq!(doubles(&output, 1), [Some(30.0), Some(40.0), Some(70.0)]);
+    assert_eq!(doubles(&output, 2), [Some(60.0), Some(80.0), None]);
+
     // Columns of the range without any cell are columns too
     let run = source().run(&["Orders", "C1:E2"]).unwrap();
-    assert_eq!(run.description.columns, ["price", "D", "E"]);
-    assert_eq!(one_output(&run).num_rows(), 1);
+    assert_eq!(run.columns(), ["price", "D", "E"]);
+    assert_eq!(run.one_batch().unwrap().num_rows(), 1);
 }
 
 #[test]
 fn every_type_becomes_a_type_of_the_contract() {
     let run = Source::new(workbooks::types()).run(&[]).unwrap();
-    let output = one_output(&run);
+    let output = run.one_batch().unwrap();
     let column = |name: &str| output.column_by_name(name).unwrap().clone();
     assert_eq!(column("number").as_primitive::<Float64Type>().value(0), -0.5);
     assert_eq!(column("text").as_string::<i32>().value(0), "Zoë");
@@ -196,7 +175,7 @@ fn every_type_becomes_a_type_of_the_contract() {
     // Errors are NULL, and a column without values is Varchar
     assert_eq!(column("error").data_type(), &DataType::Utf8);
     assert!(column("error").is_null(0));
-    for name in run.description.columns.iter().filter(|name| *name != "text") {
+    for name in run.columns().iter().filter(|name| *name != "text") {
         assert!(column(name).is_null(1), "{name}");
     }
 }
@@ -208,7 +187,7 @@ fn empty_text_is_no_value() {
         <row r="2"><c r="A2" t="str"><f>IF(TRUE,"",1)</f><v></v></c><c r="B2"><v>3</v></c></row>
         <row r="3"><c r="A3" t="str"><f>IF(TRUE,"",1)</f><v></v></c><c r="B3" s="1"/></row>"#;
     let run = Source::new(raw_workbook("", rows)).run(&[]).unwrap();
-    let output = one_output(&run);
+    let output = run.one_batch().unwrap();
     assert_eq!(doubles(&output, 0), [Some(1.0), None]);
     assert_eq!(doubles(&output, 1), [Some(2.0), Some(3.0)]);
 }
@@ -221,8 +200,8 @@ fn cells_need_no_position_and_can_contain_their_text() {
     let run = Source::new(raw_workbook(r#"<workbookPr date1904="1"/>"#, rows))
         .run(&[])
         .unwrap();
-    assert_eq!(run.description.columns, ["day", "a & b"]);
-    let output = one_output(&run);
+    assert_eq!(run.columns(), ["day", "a & b"]);
+    let output = run.one_batch().unwrap();
     assert_eq!(output.column(0).as_primitive::<Date32Type>().values(), &[-24_107]);
     assert_eq!(texts(&output, 1), [Some("2020-01-01")]);
 }
@@ -242,7 +221,7 @@ fn later_rows_count_for_the_types() {
         sheet.write(9_997, 0, 0.1).unwrap();
         sheet.write_with_format(10_000, 1, 45_000.5, &date).unwrap();
     });
-    let outputs = outputs(&Source::new(file).run(&[]).unwrap());
+    let outputs = Source::new(file).run(&[]).unwrap().batches().unwrap();
     let mixed: Vec<_> = outputs.iter().flat_map(|output| texts(output, 0)).flatten().collect();
     assert_eq!(mixed.len(), 10_000);
     assert_eq!(mixed[..2], ["1", "2"]);
@@ -265,11 +244,11 @@ fn the_header_is_detected_or_chosen() {
         }))
     };
     let run = numbers().run(&[]).unwrap();
-    assert_eq!(run.description.columns, ["B", "C"]);
-    assert_eq!(doubles(&one_output(&run), 0), [Some(2023.0), Some(1.0)]);
+    assert_eq!(run.columns(), ["B", "C"]);
+    assert_eq!(doubles(&run.one_batch().unwrap(), 0), [Some(2023.0), Some(1.0)]);
     let run = numbers().run(&["", "", "true"]).unwrap();
-    assert_eq!(run.description.columns, ["2023", "2024"]);
-    assert_eq!(doubles(&one_output(&run), 0), [Some(1.0)]);
+    assert_eq!(run.columns(), ["2023", "2024"]);
+    assert_eq!(doubles(&run.one_batch().unwrap(), 0), [Some(1.0)]);
 
     // Names are unique, and a column without a name has its letter
     let names = || {
@@ -279,10 +258,19 @@ fn the_header_is_detected_or_chosen() {
         }))
     };
     let run = names().run(&[]).unwrap();
-    assert_eq!(run.description.columns, ["a", "a_1", "a_1_1", "D"]);
+    assert_eq!(run.columns(), ["a", "a_1", "a_1_1", "D"]);
     let run = names().run(&["", "", "false"]).unwrap();
-    assert_eq!(run.description.columns, ["A", "B", "C", "D"]);
-    assert_eq!(one_output(&run).num_rows(), 2);
+    assert_eq!(run.columns(), ["A", "B", "C", "D"]);
+    assert_eq!(run.one_batch().unwrap().num_rows(), 2);
+
+    // Keep the first text row of a range, even when the file only supports streaming.
+    let source = Source::sequential(workbooks::orders());
+    let run = source.run(&["Orders", "B2:B5", "false"]).unwrap();
+    assert_eq!(run.columns(), ["B"]);
+    assert_eq!(
+        texts(&run.one_batch().unwrap(), 0),
+        [Some("Zoë"), Some("Ann & Bob"), Some("Eve")]
+    );
 }
 
 #[test]
@@ -290,16 +278,16 @@ fn a_header_without_rows_has_no_output() {
     let file = workbook(|sheet| {
         sheet.write_row(0, 0, ["a", "b"]).unwrap();
     });
-    let run = Source::new(file).run(&[]).unwrap();
-    assert_eq!(run.description.columns, ["a", "b"]);
-    assert!(run.outputs.is_empty());
+    let output = Source::new(file).run(&[]).unwrap();
+    assert_eq!(output.columns(), ["a", "b"]);
+    assert!(output.run.outputs.is_empty());
 }
 
 #[test]
 fn many_rows_become_many_outputs() {
-    let run = Source::new(workbooks::numbers(200_000)).run(&[]).unwrap();
-    let outputs = outputs(&run);
-    assert!(outputs.len() > 1);
+    let result = Source::new(workbooks::numbers(200_000)).run(&[]).unwrap();
+    assert!(result.run.outputs.len() > 1);
+    let outputs = result.batches().unwrap();
     // `run` emits them itself, so they are in order
     let numbers: Vec<_> = outputs.iter().flat_map(|output| doubles(output, 0)).flatten().collect();
     assert!(numbers.iter().copied().eq((0..200_000).map(f64::from)));
@@ -314,9 +302,9 @@ fn a_sheet_can_have_the_most_rows_and_columns() {
         sheet.write(1_048_575, 16_383, "last").unwrap();
     });
     let run = Source::new(file).run(&[]).unwrap();
-    assert_eq!(run.description.columns.len(), 16_384);
-    assert_eq!(run.description.columns.last().unwrap(), "XFD");
-    let output = one_output(&run);
+    assert_eq!(run.columns().len(), 16_384);
+    assert_eq!(run.columns().last().unwrap(), "XFD");
+    let output = run.one_batch().unwrap();
     assert_eq!(doubles(&output, 0), [Some(1.0), None]);
     assert_eq!(texts(&output, 16_383), [None, Some("last")]);
 }
@@ -336,7 +324,7 @@ fn a_changed_file_is_an_error_if_it_no_longer_fits() {
     let run = Source::changing(planned(), file(["a", "b"], &["y"], 3))
         .run(&[])
         .unwrap();
-    assert_eq!(one_output(&run).num_rows(), 3, "more rows fit");
+    assert_eq!(run.one_batch().unwrap().num_rows(), 3, "more rows fit");
 
     let text = workbook(|sheet| {
         sheet.write_row(0, 0, ["a", "b"]).unwrap();
@@ -360,9 +348,14 @@ fn wrong_arguments_are_errors() {
     let error = |arguments: &[&str]| Source::new(workbooks::orders()).error(arguments);
     let missing = error(&["Sheet9"]);
     assert!(
-        missing.contains("no sheet 'Sheet9', only 'Orders', 'Report 2024'"),
+        missing.contains(PATH) && missing.contains("no sheet 'Sheet9', only 'Orders', 'Report 2024'"),
         "{missing}"
     );
+    // A planning error must leave the compiled component usable for another call.
+    let retry = Source::sequential(workbooks::orders()).run(&[]).unwrap();
+    assert_eq!(retry.columns(), ["id", "customer", "price"]);
+    assert_eq!(doubles(&retry.one_batch().unwrap(), 2), [Some(9.99), Some(0.5), None]);
+
     let range = error(&["", "B2-C3"]);
     assert!(range.contains("'B2-C3' is not a range"), "{range}");
     let empty = error(&["", "X1:Z9"]);
@@ -400,14 +393,16 @@ fn only_the_needed_parts_of_a_file_are_read() {
     let size = file.len() as u64;
     assert!(size > 4 * 1024 * 1024, "{size} bytes");
     for sheet in ["Small", "Last"] {
-        let (run, read) = Source::new(file.clone()).run_and_count(&[sheet]).unwrap();
-        assert_eq!(run.description.columns, ["sheet"]);
-        assert_eq!(texts(&one_output(&run), 0), [Some(sheet)]);
+        let run = Source::new(file.clone()).run(&[sheet]).unwrap();
+        let read = run.source_bytes_read;
+        assert_eq!(run.columns(), ["sheet"]);
+        assert_eq!(texts(&run.one_batch().unwrap(), 0), [Some(sheet)]);
         // Planning and execution
         assert!(read < 2 * 400 * 1024, "{read} of {size} bytes");
     }
-    let (run, read) = Source::new(file).run_and_count(&["Large"]).unwrap();
-    let rows: usize = outputs(&run).iter().map(RecordBatch::num_rows).sum();
+    let run = Source::new(file).run(&["Large"]).unwrap();
+    let read = run.source_bytes_read;
+    let rows = run.row_count().unwrap();
     assert_eq!(rows, workbooks::LARGE_ROWS as usize);
     assert!(
         read < 2 * (size + 1024 * 1024),
@@ -427,17 +422,17 @@ fn a_directory_can_be_larger_than_the_end_that_is_read_first() {
         archive.start_file(name, stored).unwrap();
     }
     let file = archive.finish().unwrap().into_inner();
-    let (run, read) = Source::new(file).run_and_count(&[]).unwrap();
-    assert_eq!(one_output(&run).num_rows(), 3);
+    let run = Source::new(file).run(&[]).unwrap();
+    let read = run.source_bytes_read;
+    assert_eq!(run.one_batch().unwrap().num_rows(), 3);
     assert!(read < 2 * 1_500_000, "the image is not read: {read} bytes");
 }
 
 #[test]
 fn a_source_needs_no_random_access() {
     for (file, rows) in [(workbooks::orders(), 3), (workbooks::numbers(100_000), 100_000)] {
-        let run = Source::files(vec![ExternalSourceFile::sequential(PATH, file)]).run(&[]);
-        let count: usize = outputs(&run.unwrap()).iter().map(RecordBatch::num_rows).sum();
-        assert_eq!(count, rows);
+        let output = Source::sequential(file).run(&[]).unwrap();
+        assert_eq!(output.row_count().unwrap(), rows);
     }
 }
 
@@ -458,8 +453,8 @@ fn several_files_are_one_table() {
     // The default is the first sheet of every file, whatever its name
     let run = Source::files(vec![january(), file("feb.xlsx", "February", ["n", "t"], &[(3.0, "c")])]).run(&[]);
     let run = run.unwrap();
-    assert_eq!(run.description.columns, ["n", "t"]);
-    let outputs = outputs(&run);
+    assert_eq!(run.columns(), ["n", "t"]);
+    let outputs = run.batches().unwrap();
     let numbers: Vec<_> = outputs.iter().flat_map(|output| doubles(output, 0)).flatten().collect();
     assert_eq!(numbers, [1.0, 2.0, 3.0]);
 
@@ -475,7 +470,7 @@ fn several_files_are_one_table() {
         sheet.write(1, 0, "none").unwrap();
     });
     let run = Source::files(vec![january(), ExternalSourceFile::new("text.xlsx", text)]).run(&[]);
-    let outputs = self::outputs(&run.unwrap());
+    let outputs = run.unwrap().batches().unwrap();
     let numbers: Vec<_> = outputs.iter().flat_map(|output| texts(output, 0)).flatten().collect();
     assert_eq!(numbers, ["1", "2", "none"]);
 }
@@ -485,7 +480,7 @@ fn files_can_be_large() {
     let file = workbooks::texts();
     assert!(file.len() > 16 * 1024 * 1024, "{} bytes", file.len());
     let run = Source::new(file).run(&[]).unwrap();
-    let outputs = outputs(&run);
+    let outputs = run.batches().unwrap();
     let lengths = outputs
         .iter()
         .flat_map(|output| texts(output, 0))
