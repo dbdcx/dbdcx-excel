@@ -87,7 +87,7 @@ host of the SDK, with rustfmt and clippy. `bazel run @dbdcx//bazel:rustfmt` form
   sources. WebKit needs
   libraries of the system, see `install-webkit-libraries` in the SDK.
 
-### Run the driver examples
+### Run the `dbdcx-driver` examples
 
 `bazel test //:read_test --test_arg=driver::` runs the examples in [tests/driver.rs](../tests/driver.rs) against
 `xlsx.wasm`. The host supplies workbooks in memory. Each call names a source set followed by any sheet, range and

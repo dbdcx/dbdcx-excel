@@ -1,4 +1,4 @@
-//! Examples of calling read_xlsx through the SDK driver.
+//! Examples of calling read_xlsx through `dbdcx-driver`.
 
 use dbdcx_driver::{Argument, Call, Extension, ExternalSourceFile, Host, Kind, Result};
 
