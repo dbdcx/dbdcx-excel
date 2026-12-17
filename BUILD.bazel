@@ -26,6 +26,7 @@ dbdcx_rust(
 rust_test(
     name = "read_test",
     srcs = [
+        "tests/driver.rs",
         "tests/read.rs",
         "tests/workbooks.rs",
     ],
@@ -35,6 +36,7 @@ rust_test(
     deps = [
         "@crates//:rust_xlsxwriter",
         "@crates//:zip",
+        "@dbdcx//packages/dbdcx-driver:dbdcx_driver",
         "@dbdcx//packages/dbdcx-rust:dbdcx",
         "@dbdcx//packages/dbdcx-test-core:dbdcx_test_core",
         "@dbdcx//packages/dbdcx-test-native:dbdcx_test_native",

@@ -1,5 +1,6 @@
 //! `read_xlsx` on the native test host of the SDK, with external sources in memory.
 
+mod driver;
 mod workbooks;
 
 use std::io::{Cursor, Write};
