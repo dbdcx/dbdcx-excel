@@ -87,11 +87,12 @@ host of the SDK, with rustfmt and clippy. `bazel run @dbdcx//bazel:rustfmt` form
   sources. WebKit needs
   libraries of the system, see `install-webkit-libraries` in the SDK.
 
-### Run the `dbdcx-driver` examples
+### Run the native integration tests
 
-`bazel test //:read_test --test_arg=driver::` runs the examples in [tests/driver.rs](../tests/driver.rs) against
-`xlsx.wasm`. The host supplies workbooks in memory. Each call names a source set followed by any sheet, range and
-header arguments. The tests check the planned columns, the Arrow values and errors returned by the extension.
+`bazel test //:read_test` runs [the integration tests](../tests/read.rs) against `xlsx.wasm` with `dbdcx-driver`.
+The tests share the compiled component. Each call gets fresh instances and in-memory files. The driver reports
+the planned columns, Arrow batches, bytes read and open handles. The tests also replace files between planning
+and execution to check that the new rows still fit the planned schema.
 
 ### How this repository uses the SDK
 
