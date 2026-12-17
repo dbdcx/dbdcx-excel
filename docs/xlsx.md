@@ -18,7 +18,7 @@ random access, as a whole.
 
 ## Arguments
 
-All but the first are strings, and can be left out or empty.
+All but the first are strings, and can be left out, NULL or empty.
 
 | Argument | |
 | --- | --- |

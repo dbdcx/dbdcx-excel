@@ -84,7 +84,9 @@ impl Arguments {
             ));
         }
         let optional = |position: usize| match position < count {
-            true => Ok(Some(metadata.string_argument(position)?).filter(|value| !value.is_empty())),
+            true => Ok(metadata
+                .optional_string_argument(position)?
+                .filter(|value| !value.is_empty())),
             false => Ok::<_, Error>(None),
         };
         let header = match optional(3)?.as_deref() {

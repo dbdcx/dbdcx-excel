@@ -11,6 +11,18 @@ functions:
     description: >
       The rows of a worksheet: read_xlsx(source, sheet, range, header). The source is one or more files; the sheet, the
       range of cells, e.g. B3:F100, and whether the first row has the names of the columns can be left out.
+    parameters:
+      - name: source
+        kind: external_source
+      - name: sheet
+        type: varchar
+        optional: true
+      - name: range
+        type: varchar
+        optional: true
+      - name: header
+        type: varchar
+        optional: true
 
 examples:
   - title: Read a range of a sheet
