@@ -1,7 +1,7 @@
 name: Build
 
 # Tests every push to main and every pull request with the workflow of the SDK; a push to main also keeps the file of
-# the extension, dbdcx-excel-wasm32-wasip1.wasm, as an artifact of its run, attested by GitHub.
+# the extension, excel-wasm32-wasip1.wasm, as an artifact of its run, attested by GitHub.
 
 on:
     push:
