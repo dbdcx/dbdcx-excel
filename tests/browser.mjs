@@ -24,6 +24,19 @@ export default ({ run, server, assert, assertEqual }) => {
             assertEqual(rows, [['north', 30], ['south', 40]], 'the rows of the range');
         });
 
+        it('takes the header as a boolean', async () => {
+            const result = await read('orders.xlsx', 'Report 2024', 'B3:C5', false);
+            assertEqual(result.columns, ['B', 'C'], 'the columns without a header');
+            assertEqual(result.rows.length, 3, 'the first row is a row');
+            const named = await read('orders.xlsx', null, null, true);
+            assertEqual(named.columns, ['id', 'customer', 'price'], 'NULL is the default');
+            const error = await read('orders.xlsx', null, null, 'true').then(
+                () => 'no error',
+                e => e.message,
+            );
+            assert(error.includes('header, is Utf8 and not Boolean'), error);
+        });
+
         it('keeps the types', async () => {
             const { columns, rows } = await read('types.xlsx');
             const value = name => rows[0][columns.indexOf(name)];

@@ -18,14 +18,14 @@ random access, as a whole.
 
 ## Arguments
 
-All but the first are strings, and can be left out, NULL or empty.
+All but the first can be left out or NULL, e.g. `read_xlsx(source, NULL, 'B3:F100', true)`.
 
-| Argument | |
-| --- | --- |
-| `source` | An external source: one or more files. How to write it depends on the database, e.g. `s3_location(...)` |
-| `sheet` | The name of a worksheet, in any case. By default the first one |
-| `range` | The cells, e.g. `B3:F100`, or open like `B:F`, `3:100` and `B3:F`. By default all that have a value |
-| `header` | Whether the first row has the names of the columns: `true` or `false`. By default, whether it has only text |
+| Argument | Type | |
+| --- | --- | --- |
+| `source` | External source | One or more files. How to write it depends on the database, e.g. `s3_location(...)` |
+| `sheet` | Varchar | The name of a worksheet, in any case. By default the first one |
+| `range` | Varchar | The cells, e.g. `B3:F100`, or open like `B:F`, `3:100` and `B3:F`. By default all that have a value |
+| `header` | Bool | Whether the first row has the names of the columns. By default, whether it has only text |
 
 Columns without a name are called by their letter, like in Excel. Repeated names get a number, e.g. `price_1`.
 

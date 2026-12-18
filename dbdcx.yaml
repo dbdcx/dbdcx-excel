@@ -13,7 +13,8 @@ functions:
     kind: table
     description: >
       The rows of a worksheet: read_xlsx(source, sheet, range, header). The source is one or more files; the sheet, the
-      range of cells, e.g. B3:F100, and whether the first row has the names of the columns can be left out.
+      range of cells, e.g. B3:F100, and whether the first row has the names of the columns, a boolean, can be left out or
+      NULL.
     parameters:
       - name: source
         kind: external_source
@@ -24,7 +25,7 @@ functions:
         type: varchar
         optional: true
       - name: header
-        type: varchar
+        type: bool
         optional: true
 
 examples:
@@ -35,4 +36,4 @@ examples:
     statements:
       - |
         SELECT *
-        FROM read_xlsx(s3_location('s3://bucket/sales.xlsx'), 'Q1', 'B3:F100', 'true')
+        FROM read_xlsx(s3_location('s3://bucket/sales.xlsx'), 'Q1', 'B3:F100', true)

@@ -46,19 +46,23 @@ impl Source {
         })
     }
 
-    fn run(self, arguments: &[&str]) -> Result<Output> {
+    /// A call with the source and these arguments, of the other parameters in their order.
+    fn run(self, arguments: Vec<Argument>) -> Result<Output> {
         let mut call = Call::new(Kind::Table, "read_xlsx");
         call.arguments.push(self.0);
-        call.arguments
-            .extend(arguments.iter().map(|&s| Argument::Text(s.into())));
+        call.arguments.extend(arguments);
         let output = XLSX.run(&call, &())?;
         assert_eq!(output.live_external_sources, 0, "every reader is dropped");
         Ok(output)
     }
 
-    fn error(self, arguments: &[&str]) -> String {
+    fn error(self, arguments: Vec<Argument>) -> String {
         self.run(arguments).unwrap_err().0
     }
+}
+
+fn text(value: &str) -> Argument {
+    Argument::Text(value.into())
 }
 
 /// A file with one sheet.
@@ -111,7 +115,7 @@ fn texts(batch: &RecordBatch, column: usize) -> Vec<Option<&str>> {
 
 #[test]
 fn the_first_sheet_is_the_default() {
-    let run = Source::new(workbooks::orders()).run(&[]).unwrap();
+    let run = Source::new(workbooks::orders()).run(vec![]).unwrap();
     assert_eq!(run.columns(), ["id", "customer", "price"]);
     let output = run.one_batch().unwrap();
     assert_eq!(doubles(&output, 0), [Some(1.0), Some(2.0), Some(3.0)]);
@@ -122,7 +126,7 @@ fn the_first_sheet_is_the_default() {
 #[test]
 fn a_sheet_and_a_range_can_be_chosen() {
     let source = || Source::new(workbooks::orders());
-    let run = source().run(&["report 2024", "B3:D5"]).unwrap();
+    let run = source().run(vec![text("report 2024"), text("B3:D5")]).unwrap();
     assert_eq!(run.columns(), ["region", "2023", "2024"]);
     let output = run.one_batch().unwrap();
     assert_eq!(texts(&output, 0), [Some("north"), Some("south")]);
@@ -130,14 +134,14 @@ fn a_sheet_and_a_range_can_be_chosen() {
     assert_eq!(doubles(&output, 2), [Some(60.0), Some(80.0)]);
 
     // Open at the end: with the formula, whose result is in the file, and with the column without values
-    let run = source().run(&["Report 2024", "3:100"]).unwrap();
+    let run = source().run(vec![text("Report 2024"), text("3:100")]).unwrap();
     assert_eq!(run.columns(), ["region", "2023", "2024", "note"]);
     let output = run.one_batch().unwrap();
     assert_eq!(doubles(&output, 1), [Some(30.0), Some(40.0), Some(70.0)]);
     assert_eq!(texts(&output, 3), [None, None, None]);
 
     let run = Source::sequential(workbooks::orders())
-        .run(&["Report 2024", "B3:D6", "true"])
+        .run(vec![text("Report 2024"), text("B3:D6"), Argument::Boolean(true)])
         .unwrap();
     let output = run.one_batch().unwrap();
     assert_eq!(run.columns(), ["region", "2023", "2024"]);
@@ -146,14 +150,14 @@ fn a_sheet_and_a_range_can_be_chosen() {
     assert_eq!(doubles(&output, 2), [Some(60.0), Some(80.0), None]);
 
     // Columns of the range without any cell are columns too
-    let run = source().run(&["Orders", "C1:E2"]).unwrap();
+    let run = source().run(vec![text("Orders"), text("C1:E2")]).unwrap();
     assert_eq!(run.columns(), ["price", "D", "E"]);
     assert_eq!(run.one_batch().unwrap().num_rows(), 1);
 }
 
 #[test]
 fn every_type_becomes_a_type_of_the_contract() {
-    let run = Source::new(workbooks::types()).run(&[]).unwrap();
+    let run = Source::new(workbooks::types()).run(vec![]).unwrap();
     let output = run.one_batch().unwrap();
     let column = |name: &str| output.column_by_name(name).unwrap().clone();
     assert_eq!(column("number").as_primitive::<Float64Type>().value(0), -0.5);
@@ -186,7 +190,7 @@ fn empty_text_is_no_value() {
     let rows = r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>
         <row r="2"><c r="A2" t="str"><f>IF(TRUE,"",1)</f><v></v></c><c r="B2"><v>3</v></c></row>
         <row r="3"><c r="A3" t="str"><f>IF(TRUE,"",1)</f><v></v></c><c r="B3" s="1"/></row>"#;
-    let run = Source::new(raw_workbook("", rows)).run(&[]).unwrap();
+    let run = Source::new(raw_workbook("", rows)).run(vec![]).unwrap();
     let output = run.one_batch().unwrap();
     assert_eq!(doubles(&output, 0), [Some(1.0), None]);
     assert_eq!(doubles(&output, 1), [Some(2.0), Some(3.0)]);
@@ -198,7 +202,7 @@ fn cells_need_no_position_and_can_contain_their_text() {
         <row><c s="1"><v>0</v></c><c t="d"><v>2020-01-01</v></c></row>"#;
     // The dates of this file count from 1904
     let run = Source::new(raw_workbook(r#"<workbookPr date1904="1"/>"#, rows))
-        .run(&[])
+        .run(vec![])
         .unwrap();
     assert_eq!(run.columns(), ["day", "a & b"]);
     let output = run.one_batch().unwrap();
@@ -221,7 +225,7 @@ fn later_rows_count_for_the_types() {
         sheet.write(9_997, 0, 0.1).unwrap();
         sheet.write_with_format(10_000, 1, 45_000.5, &date).unwrap();
     });
-    let outputs = Source::new(file).run(&[]).unwrap().batches().unwrap();
+    let outputs = Source::new(file).run(vec![]).unwrap().batches().unwrap();
     let mixed: Vec<_> = outputs.iter().flat_map(|output| texts(output, 0)).flatten().collect();
     assert_eq!(mixed.len(), 10_000);
     assert_eq!(mixed[..2], ["1", "2"]);
@@ -243,10 +247,12 @@ fn the_header_is_detected_or_chosen() {
             sheet.write_row(1, 1, [1, 2]).unwrap();
         }))
     };
-    let run = numbers().run(&[]).unwrap();
+    let run = numbers().run(vec![]).unwrap();
     assert_eq!(run.columns(), ["B", "C"]);
     assert_eq!(doubles(&run.one_batch().unwrap(), 0), [Some(2023.0), Some(1.0)]);
-    let run = numbers().run(&["", "", "true"]).unwrap();
+    let run = numbers()
+        .run(vec![Argument::Null, Argument::Null, Argument::Boolean(true)])
+        .unwrap();
     assert_eq!(run.columns(), ["2023", "2024"]);
     assert_eq!(doubles(&run.one_batch().unwrap(), 0), [Some(1.0)]);
 
@@ -257,15 +263,19 @@ fn the_header_is_detected_or_chosen() {
             sheet.write_row(1, 0, ["x", "y", "z", "w"]).unwrap();
         }))
     };
-    let run = names().run(&[]).unwrap();
+    let run = names().run(vec![]).unwrap();
     assert_eq!(run.columns(), ["a", "a_1", "a_1_1", "D"]);
-    let run = names().run(&["", "", "false"]).unwrap();
+    let run = names()
+        .run(vec![Argument::Null, Argument::Null, Argument::Boolean(false)])
+        .unwrap();
     assert_eq!(run.columns(), ["A", "B", "C", "D"]);
     assert_eq!(run.one_batch().unwrap().num_rows(), 2);
 
     // Keep the first text row of a range, even when the file only supports streaming.
     let source = Source::sequential(workbooks::orders());
-    let run = source.run(&["Orders", "B2:B5", "false"]).unwrap();
+    let run = source
+        .run(vec![text("Orders"), text("B2:B5"), Argument::Boolean(false)])
+        .unwrap();
     assert_eq!(run.columns(), ["B"]);
     assert_eq!(
         texts(&run.one_batch().unwrap(), 0),
@@ -278,14 +288,14 @@ fn a_header_without_rows_has_no_output() {
     let file = workbook(|sheet| {
         sheet.write_row(0, 0, ["a", "b"]).unwrap();
     });
-    let output = Source::new(file).run(&[]).unwrap();
+    let output = Source::new(file).run(vec![]).unwrap();
     assert_eq!(output.columns(), ["a", "b"]);
     assert!(output.run.outputs.is_empty());
 }
 
 #[test]
 fn many_rows_become_many_outputs() {
-    let result = Source::new(workbooks::numbers(200_000)).run(&[]).unwrap();
+    let result = Source::new(workbooks::numbers(200_000)).run(vec![]).unwrap();
     assert!(result.run.outputs.len() > 1);
     let outputs = result.batches().unwrap();
     // `run` emits them itself, so they are in order
@@ -301,7 +311,7 @@ fn a_sheet_can_have_the_most_rows_and_columns() {
         sheet.write(0, 0, 1).unwrap();
         sheet.write(1_048_575, 16_383, "last").unwrap();
     });
-    let run = Source::new(file).run(&[]).unwrap();
+    let run = Source::new(file).run(vec![]).unwrap();
     assert_eq!(run.columns().len(), 16_384);
     assert_eq!(run.columns().last().unwrap(), "XFD");
     let output = run.one_batch().unwrap();
@@ -322,7 +332,7 @@ fn a_changed_file_is_an_error_if_it_no_longer_fits() {
     };
     let planned = || file(["a", "b"], &["x"], 1);
     let run = Source::changing(planned(), file(["a", "b"], &["y"], 3))
-        .run(&[])
+        .run(vec![])
         .unwrap();
     assert_eq!(run.one_batch().unwrap().num_rows(), 3, "more rows fit");
 
@@ -335,7 +345,7 @@ fn a_changed_file_is_an_error_if_it_no_longer_fits() {
         (file(["a", "b"], &["x", "y"], 1), "cell C2 is in no column"),
         (text, "cell A2 does not have the type"),
     ] {
-        let error = Source::changing(planned(), executed).error(&[]);
+        let error = Source::changing(planned(), executed).error(vec![]);
         assert!(
             error.contains("changed since the query was planned") && error.contains(problem),
             "{error}"
@@ -345,24 +355,28 @@ fn a_changed_file_is_an_error_if_it_no_longer_fits() {
 
 #[test]
 fn wrong_arguments_are_errors() {
-    let error = |arguments: &[&str]| Source::new(workbooks::orders()).error(arguments);
-    let missing = error(&["Sheet9"]);
+    let error = |arguments| Source::new(workbooks::orders()).error(arguments);
+    let missing = error(vec![text("Sheet9")]);
     assert!(
         missing.contains(PATH) && missing.contains("no sheet 'Sheet9', only 'Orders', 'Report 2024'"),
         "{missing}"
     );
     // A planning error must leave the compiled component usable for another call.
-    let retry = Source::sequential(workbooks::orders()).run(&[]).unwrap();
+    let retry = Source::sequential(workbooks::orders()).run(vec![]).unwrap();
     assert_eq!(retry.columns(), ["id", "customer", "price"]);
     assert_eq!(doubles(&retry.one_batch().unwrap(), 2), [Some(9.99), Some(0.5), None]);
 
-    let range = error(&["", "B2-C3"]);
+    let range = error(vec![Argument::Null, text("B2-C3")]);
     assert!(range.contains("'B2-C3' is not a range"), "{range}");
-    let empty = error(&["", "X1:Z9"]);
+    let empty = error(vec![Argument::Null, text("X1:Z9")]);
     assert!(empty.contains("sheet 'Orders' has no values in the range"), "{empty}");
-    let header = error(&["", "", "yes"]);
-    assert!(header.contains("header is 'yes'"), "{header}");
-    assert!(error(&["", "", "", ""]).contains("has the arguments"));
+    // The host converts no text to a boolean
+    let header = error(vec![Argument::Null, Argument::Null, text("true")]);
+    assert!(header.contains("header, is Utf8 and not Boolean"), "{header}");
+    let sheet = error(vec![Argument::Integer(1)]);
+    assert!(sheet.contains("sheet, is Int64 and not Utf8"), "{sheet}");
+    let more = error(vec![Argument::Null, Argument::Null, Argument::Null, Argument::Null]);
+    assert!(more.contains("takes 4 arguments"), "{more}");
 }
 
 #[test]
@@ -370,7 +384,7 @@ fn broken_files_are_errors() {
     // Small files are loaded at once, others in parts. This one is no archive
     for size in [9, 3_000_000] {
         for file in [ExternalSourceFile::new, ExternalSourceFile::sequential] {
-            let error = Source::files(vec![file(PATH, vec![b'x'; size])]).error(&[]);
+            let error = Source::files(vec![file(PATH, vec![b'x'; size])]).error(vec![]);
             assert!(
                 error.contains(PATH) && error.contains("cannot read the Excel file"),
                 "{error}"
@@ -379,11 +393,11 @@ fn broken_files_are_errors() {
     }
     let mut file = workbooks::orders();
     file.truncate(file.len() / 2);
-    let error = Source::new(file).error(&[]);
+    let error = Source::new(file).error(vec![]);
     assert!(error.contains("cannot read the Excel file"), "{error}");
-    let error = Source::files(vec![ExternalSourceFile::missing(PATH)]).error(&[]);
+    let error = Source::files(vec![ExternalSourceFile::missing(PATH)]).error(vec![]);
     assert_eq!(error, format!("the source {PATH} does not exist"));
-    let error = Source::files(vec![]).error(&[]);
+    let error = Source::files(vec![]).error(vec![]);
     assert!(error.contains("no file to read"), "{error}");
 }
 
@@ -393,14 +407,14 @@ fn only_the_needed_parts_of_a_file_are_read() {
     let size = file.len() as u64;
     assert!(size > 4 * 1024 * 1024, "{size} bytes");
     for sheet in ["Small", "Last"] {
-        let run = Source::new(file.clone()).run(&[sheet]).unwrap();
+        let run = Source::new(file.clone()).run(vec![text(sheet)]).unwrap();
         let read = run.source_bytes_read;
         assert_eq!(run.columns(), ["sheet"]);
         assert_eq!(texts(&run.one_batch().unwrap(), 0), [Some(sheet)]);
         // Planning and execution
         assert!(read < 2 * 400 * 1024, "{read} of {size} bytes");
     }
-    let run = Source::new(file).run(&["Large"]).unwrap();
+    let run = Source::new(file).run(vec![text("Large")]).unwrap();
     let read = run.source_bytes_read;
     let rows = run.row_count().unwrap();
     assert_eq!(rows, workbooks::LARGE_ROWS as usize);
@@ -422,7 +436,7 @@ fn a_directory_can_be_larger_than_the_end_that_is_read_first() {
         archive.start_file(name, stored).unwrap();
     }
     let file = archive.finish().unwrap().into_inner();
-    let run = Source::new(file).run(&[]).unwrap();
+    let run = Source::new(file).run(vec![]).unwrap();
     let read = run.source_bytes_read;
     assert_eq!(run.one_batch().unwrap().num_rows(), 3);
     assert!(read < 2 * 1_500_000, "the image is not read: {read} bytes");
@@ -431,7 +445,7 @@ fn a_directory_can_be_larger_than_the_end_that_is_read_first() {
 #[test]
 fn a_source_needs_no_random_access() {
     for (file, rows) in [(workbooks::orders(), 3), (workbooks::numbers(100_000), 100_000)] {
-        let output = Source::sequential(file).run(&[]).unwrap();
+        let output = Source::sequential(file).run(vec![]).unwrap();
         assert_eq!(output.row_count().unwrap(), rows);
     }
 }
@@ -451,7 +465,7 @@ fn several_files_are_one_table() {
     };
     let january = || file("jan.xlsx", "January", ["n", "t"], &[(1.0, "a"), (2.0, "b")]);
     // The default is the first sheet of every file, whatever its name
-    let run = Source::files(vec![january(), file("feb.xlsx", "February", ["n", "t"], &[(3.0, "c")])]).run(&[]);
+    let run = Source::files(vec![january(), file("feb.xlsx", "February", ["n", "t"], &[(3.0, "c")])]).run(vec![]);
     let run = run.unwrap();
     assert_eq!(run.columns(), ["n", "t"]);
     let outputs = run.batches().unwrap();
@@ -459,9 +473,9 @@ fn several_files_are_one_table() {
     assert_eq!(numbers, [1.0, 2.0, 3.0]);
 
     let other = || file("feb.xlsx", "February", ["n", "u"], &[(3.0, "c")]);
-    let error = Source::files(vec![january(), other()]).error(&[]);
+    let error = Source::files(vec![january(), other()]).error(vec![]);
     assert_eq!(error, "feb.xlsx: the file has other column names than the first one");
-    let error = Source::files(vec![january(), other()]).error(&["January"]);
+    let error = Source::files(vec![january(), other()]).error(vec![text("January")]);
     assert_eq!(error, "feb.xlsx: the file has no sheet 'January', only 'February'");
 
     // The types are those of all files
@@ -469,7 +483,7 @@ fn several_files_are_one_table() {
         sheet.write_row(0, 0, ["n", "t"]).unwrap();
         sheet.write(1, 0, "none").unwrap();
     });
-    let run = Source::files(vec![january(), ExternalSourceFile::new("text.xlsx", text)]).run(&[]);
+    let run = Source::files(vec![january(), ExternalSourceFile::new("text.xlsx", text)]).run(vec![]);
     let outputs = run.unwrap().batches().unwrap();
     let numbers: Vec<_> = outputs.iter().flat_map(|output| texts(output, 0)).flatten().collect();
     assert_eq!(numbers, ["1", "2", "none"]);
@@ -479,7 +493,7 @@ fn several_files_are_one_table() {
 fn files_can_be_large() {
     let file = workbooks::texts();
     assert!(file.len() > 16 * 1024 * 1024, "{} bytes", file.len());
-    let run = Source::new(file).run(&[]).unwrap();
+    let run = Source::new(file).run(vec![]).unwrap();
     let outputs = run.batches().unwrap();
     let lengths = outputs
         .iter()
@@ -500,6 +514,6 @@ fn texts_that_do_not_fit_into_memory_are_an_error() {
     // The size before the compression, in the directory at the end of the archive
     let entry = file.windows(4).rposition(|bytes| bytes == b"PK\x01\x02").unwrap();
     file[entry + 24..entry + 28].copy_from_slice(&(300u32 * 1024 * 1024).to_le_bytes());
-    let error = Source::new(file).error(&[]);
+    let error = Source::new(file).error(vec![]);
     assert!(error.contains("too large for the memory"), "{error}");
 }

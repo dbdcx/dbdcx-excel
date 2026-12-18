@@ -28,7 +28,7 @@ use columns::{BatchBuilder, Column, Inference};
 use range::Range;
 use workbook::{Cells, Workbook};
 
-/// The arguments of the call. All but the source can be missing or empty.
+/// The arguments of the call. All but the source can be NULL.
 struct Arguments {
     /// At least one file
     files: Vec<ExternalSource>,
@@ -76,34 +76,19 @@ fn in_file(file: &ExternalSource, error: Error) -> Error {
 }
 
 impl Arguments {
+    /// The arguments in the types of the parameters: sheet and range text, header a boolean, NULL if the call left them
+    /// out.
     fn new(metadata: &Metadata) -> Result<Self, Error> {
-        let count = metadata.root().arguments().map_or(0, |arguments| arguments.len());
-        if count > 4 {
-            return Err(Error::new(
-                "read_xlsx has the arguments source, sheet, range and header",
-            ));
-        }
-        let optional = |position: usize| match position < count {
-            true => Ok(metadata
-                .optional_string_argument(position)?
-                .filter(|value| !value.is_empty())),
-            false => Ok::<_, Error>(None),
-        };
-        let header = match optional(3)?.as_deref() {
-            None => None,
-            Some("true") => Some(true),
-            Some("false") => Some(false),
-            Some(other) => return Err(Error::new(format!("header is '{other}' instead of 'true' or 'false'"))),
-        };
         let files = metadata.external_sources(0)?;
         if files.is_empty() {
             return Err(Error::new("there is no file to read"));
         }
+        let range = metadata.optional_string_argument(2)?;
         Ok(Self {
             files,
-            sheet: optional(1)?,
-            range: optional(2)?.map_or(Ok(Range::default()), |range| range.parse())?,
-            header,
+            sheet: metadata.optional_string_argument(1)?,
+            range: range.map_or(Ok(Range::default()), |range| range.parse())?,
+            header: metadata.optional_boolean_argument(3)?,
         })
     }
 }
