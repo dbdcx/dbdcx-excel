@@ -290,13 +290,13 @@ fn a_header_without_rows_has_no_output() {
     });
     let output = Source::new(file).run(vec![]).unwrap();
     assert_eq!(output.columns(), ["a", "b"]);
-    assert!(output.run.outputs.is_empty());
+    assert!(output.outputs().is_empty());
 }
 
 #[test]
 fn many_rows_become_many_outputs() {
     let result = Source::new(workbooks::numbers(200_000)).run(vec![]).unwrap();
-    assert!(result.run.outputs.len() > 1);
+    assert!(result.outputs().len() > 1);
     let outputs = result.batches().unwrap();
     // `run` emits them itself, so they are in order
     let numbers: Vec<_> = outputs.iter().flat_map(|output| doubles(output, 0)).flatten().collect();

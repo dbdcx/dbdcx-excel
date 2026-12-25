@@ -18,7 +18,7 @@ use std::sync::Arc;
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::arrow_schema::SchemaRef;
-use dbdcx::functions::{Description, Function, HostContext, Metadata, Scheduler, Task, Unit, Worker};
+use dbdcx::functions::{Description, Function, HostContext, Metadata, RunContext, TableWork, Unit, Worker};
 use dbdcx::runtime::external_sources::ExternalSource;
 use dbdcx::runtime::logging::{self, Level};
 use serde::{Deserialize, Serialize};
@@ -146,10 +146,14 @@ impl Function for ReadXlsx {
         })
     }
 
-    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+    async fn run(metadata: &Metadata, scheduler: &mut RunContext) -> Result<(), Error> {
         scheduler.estimate(Plan::new(metadata)?.rows);
         scheduler
-            .schedule_task(Task::new(read_files).constant_state(metadata.bytes()).produces_output())
+            .yield_work(
+                TableWork::new(read_files)
+                    .constant_state(metadata.bytes())
+                    .produces_output(),
+            )
             .await?;
         Ok(())
     }
