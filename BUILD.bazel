@@ -60,12 +60,36 @@ dbdcx_browser_test(
     server = ":server",
 )
 
+# The files that the SQL tests read
+rust_binary(
+    name = "write_workbooks",
+    testonly = True,
+    srcs = [
+        "tests/workbooks.rs",
+        "tests/write_workbooks.rs",
+    ],
+    crate_root = "tests/write_workbooks.rs",
+    deps = ["@crates//:rust_xlsxwriter"],
+)
+
+genrule(
+    name = "hyper_workbooks",
+    testonly = True,
+    outs = [
+        "tests/hyper/numbers.xlsx",
+        "tests/hyper/orders.xlsx",
+        "tests/hyper/types.xlsx",
+    ],
+    cmd = "$(execpath :write_workbooks) $(RULEDIR)/tests/hyper",
+    tools = [":write_workbooks"],
+)
+
 # SQL on the extension in Hyper: hyper_test_chromium
 dbdcx_hyper_test(
     name = "hyper_test",
-    srcs = ["tests/hyper.mjs"],
+    srcs = glob(["tests/hyper/*.test"]),
+    data = [":hyper_workbooks"],
     extension = ":xlsx",
-    server = ":server",
 )
 
 # Not the default `**`, which follows the bazel-* links at the root
@@ -91,5 +115,6 @@ clippy_test(deps = [
     ":read_test",
     ":server",
     ":unit_test",
+    ":write_workbooks",
     ":xlsx_native",
 ])

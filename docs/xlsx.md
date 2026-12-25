@@ -86,7 +86,7 @@ host of the SDK, with rustfmt and clippy. `bazel run @dbdcx//bazel:rustfmt` form
 - `browser_test_chromium`, `browser_test_firefox` and `browser_test_webkit` pass files from a local server as external
   sources. WebKit needs
   libraries of the system, see `install-webkit-libraries` in the SDK.
-- `hyper_test_chromium` runs SQL on the extension in Hyper ([tests/hyper.mjs](../tests/hyper.mjs)), with the hyperdb-wasm
+- `hyper_test_chromium` runs SQL on the extension in Hyper ([tests/hyper](../tests/hyper)), with the hyperdb-wasm
   of the SDK.
 
 ### Run the native integration tests

@@ -1,0 +1,26 @@
+# The first sheet
+query tsv NNN
+SELECT id::bigint, customer, price::text FROM read_xlsx('${files}/orders.xlsx') ORDER BY 1
+----
+1	Zoë	9.99
+2	Ann & Bob	0.5
+3	Eve	NULL
+
+query tsv NN
+SELECT region, "2023"::bigint FROM read_xlsx('${files}/orders.xlsx', 'Report 2024', 'B3:C5', true) ORDER BY 1
+----
+north	30
+south	40
+
+query tsv NNNN
+SELECT flag, date::text, time::text, timestamp::text FROM read_xlsx('${files}/types.xlsx') WHERE flag
+----
+true	2020-01-01	12:00:00	2020-01-01 01:02:03.5
+
+query tsv NN
+SELECT count(*), sum(n)::bigint FROM read_xlsx('${files}/numbers.xlsx')
+----
+100000	4999950000
+
+statement error 42P13 user
+SELECT * FROM read_xlsx('${files}/orders.xlsx', 'Missing')

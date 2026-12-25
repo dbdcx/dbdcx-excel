@@ -79,6 +79,7 @@ pub fn numbers(rows: u32) -> Vec<u8> {
 }
 
 /// A file of about 23 MiB: the column `text` has 1,000 different texts of 32,000 characters that hardly compress.
+#[allow(dead_code, reason = "the SQL tests in Hyper do not use it")]
 pub fn texts() -> Vec<u8> {
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
