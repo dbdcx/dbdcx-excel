@@ -197,7 +197,7 @@ async fn read(
         if batch.is_full() || !more {
             let output = batch.finish()?;
             if output.num_rows() > 0 {
-                worker.emit_rows(&output).await?;
+                worker.yield_rows(&output).await?;
                 worker.progress(output.num_rows() as u64);
                 read += output.num_rows();
             }
