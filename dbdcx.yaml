@@ -3,7 +3,7 @@ title: Excel Files
 description: >
   Reads the worksheets of Excel files (xlsx and xlsm). The files are external sources: the database reads them with its
   own credentials, and the extension sends no requests of its own.
-version: 0.0.7
+version: 0.0.8
 logo:
   light_theme: logo/light.svg
   dark_theme: logo/dark.svg
