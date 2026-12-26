@@ -19,15 +19,21 @@ functions:
     parameters:
       - name: source
         kind: external_source
+        description: >
+          One or more files. How to write them depends on the database, e.g. s3_location('s3://bucket/report.xlsx').
       - name: sheet
         type: varchar
         optional: true
+        description: The name of the worksheet, in any case. Without it, the first one.
       - name: range
         type: varchar
         optional: true
+        description: The cells, e.g. B3:F100, or open like B:F, 3:100 and B3:F. Without it, all that have a value.
       - name: header
         type: bool
         optional: true
+        description: >
+          Whether the first row has the names of the columns. Without it, it has if all of its cells are text.
 
 examples:
   - title: Read a range of a sheet
